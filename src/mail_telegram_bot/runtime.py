@@ -145,7 +145,7 @@ class Runtime:
         async with self.db.sessions.begin() as s:
             settings = await s.get(Setting, 1, with_for_update=True)
             value = dict(settings.value)
-            if value["paused"] or value["access"] != "connected":
+            if value["paused"] or value["access"] not in {"connected", "ok"}:
                 return
             slot = latest_slot(current, value["timezone"], value["schedule"])
             if slot <= datetime.fromisoformat(value["scheduler_checked"]):

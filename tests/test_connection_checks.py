@@ -170,6 +170,8 @@ def test_next_slot_moscow_and_disabled_status():
     assert next_check(settings, current) == "после подключения gmail"
     settings["access"] = "connected"
     assert next_check(settings, current) == "15.11.2026 09:00 мск"
+    settings["access"] = "ok"  # Synchronizer.page records successful access this way.
+    assert next_check(settings, current) == "15.11.2026 09:00 мск"
 
 
 async def test_scheduler_waits_for_oauth(service):
@@ -181,6 +183,12 @@ async def test_scheduler_waits_for_oauth(service):
     await Runtime(service).schedule_tick()
     async with service.db.sessions() as s:
         assert await s.scalar(select(func.count()).select_from(Job)) == 0
+    async with service.db.sessions.begin() as s:
+        setting = await s.get(Setting, 1)
+        setting.value = {**setting.value, "access": "ok"}
+    await Runtime(service).schedule_tick()
+    async with service.db.sessions() as s:
+        assert await s.scalar(select(func.count()).select_from(Job).where(Job.kind == "sync")) == 1
 
 
 async def test_stored_owner_checks_source_bot_and_avoids_second_poller(service):

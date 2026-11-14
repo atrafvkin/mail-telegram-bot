@@ -22,6 +22,6 @@ def next_slot(current: datetime, timezone_name: str, schedule: str) -> datetime:
 def next_check(settings, current):
     if settings["paused"]:
         return "на паузе"
-    if settings["access"] != "connected":
+    if settings["access"] not in {"connected", "ok"}:
         return "после подключения gmail"
     return next_slot(current, settings["timezone"], settings["schedule"]).strftime("%d.%m.%Y %H:%M мск")
