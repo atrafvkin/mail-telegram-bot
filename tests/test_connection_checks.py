@@ -170,3 +170,35 @@ async def test_stored_owner_checks_source_bot_and_avoids_second_poller(service):
     event["update_id"] = 2
     await persist_updates(service.db, [event], service.config, bot_id=42)
     assert (await verify_owner(service, stored=True))["owner_verified"]
+
+
+async def test_owner_accepts_real_aiogram_start_with_nullable_fields(service):
+    from aiogram.types import Update
+
+    from mail_telegram_bot.verification import verify_owner
+
+    class Bot:
+        async def get_me(self):
+            return SimpleNamespace(id=42, username="synthetic_bot")
+
+        async def get_chat(self, chat_id):
+            return SimpleNamespace(id=123456, type="private")
+
+        async def get_updates(self, **kwargs):
+            return [
+                Update.model_validate(
+                    {
+                        "update_id": 1,
+                        "message": {
+                            "message_id": 2,
+                            "date": 1700000000,
+                            "text": "/start",
+                            "from": {"id": 123456, "is_bot": False, "first_name": "owner"},
+                            "chat": {"id": 123456, "type": "private"},
+                        },
+                    }
+                )
+            ]
+
+    service.telegram.bot = Bot()
+    assert (await verify_owner(service))["owner_verified"]

@@ -16,7 +16,7 @@ def authorized(update: dict, owner_user_id: int, owner_chat_id: int) -> bool:
     event = update.get("callback_query") or update.get("message")
     if not event:
         return False
-    message = event.get("message", {}) if "callback_query" in update else event
+    message = event.get("message", {}) if update.get("callback_query") else event
     chat = message.get("chat", {})
     return (
         event.get("from", {}).get("id") == owner_user_id
