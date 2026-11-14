@@ -49,7 +49,7 @@ async def persist_updates(db, updates, config, bot_id):
                 continue
             result = await s.execute(
                 insert(Event)
-                .values(id=data["update_id"], cipher=db.encrypt(data))
+                .values(id=data["update_id"], cipher=db.encrypt({**data, "_bot_id": bot_id}))
                 .on_conflict_do_nothing()
                 .returning(Event.id)
             )

@@ -122,7 +122,7 @@ async def verify(config, args):
     service = Service(db, provider, telegram, RuleEngine(config.rules_path), config)
     try:
         if args.command == "verify-owner":
-            result = await verify_owner(service)
+            result = await verify_owner(service, stored=args.stored)
         elif args.command == "review-one":
             result = await stage_review(service, args.message_id)
         else:
@@ -140,7 +140,10 @@ def main():
     commands.add_parser("serve")
     commands.add_parser("oauth")
     commands.add_parser("identify")
-    commands.add_parser("verify-owner")
+    owner_check = commands.add_parser("verify-owner")
+    owner_check.add_argument(
+        "--stored", action="store_true", help="проверить сохранённый /start без второго polling"
+    )
     single = commands.add_parser("review-one")
     single.add_argument("message_id")
     action_test = commands.add_parser("test-actions")

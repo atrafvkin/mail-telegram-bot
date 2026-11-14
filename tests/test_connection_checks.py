@@ -143,3 +143,30 @@ async def test_scheduler_waits_for_oauth(service):
     await Runtime(service).schedule_tick()
     async with service.db.sessions() as s:
         assert await s.scalar(select(func.count()).select_from(Job)) == 0
+
+
+async def test_stored_owner_checks_source_bot_and_avoids_second_poller(service):
+    from mail_telegram_bot.runtime import persist_updates
+    from mail_telegram_bot.verification import verify_owner
+
+    class Bot:
+        async def get_me(self):
+            return SimpleNamespace(id=42, username="synthetic_bot")
+
+        async def get_chat(self, chat_id):
+            return SimpleNamespace(id=123456, type="private")
+
+        async def get_updates(self, **kwargs):
+            pytest.fail("must not compete with cloud polling")
+
+    service.telegram.bot = Bot()
+    event = {
+        "update_id": 1,
+        "message": {"text": "/start", "from": {"id": 123456}, "chat": {"id": 123456, "type": "private"}},
+    }
+    await persist_updates(service.db, [event], service.config, bot_id=43)
+    with pytest.raises(ValueError, match="/start"):
+        await verify_owner(service, stored=True)
+    event["update_id"] = 2
+    await persist_updates(service.db, [event], service.config, bot_id=42)
+    assert (await verify_owner(service, stored=True))["owner_verified"]
