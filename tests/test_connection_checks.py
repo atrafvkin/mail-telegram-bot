@@ -1,3 +1,5 @@
+import asyncio
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
@@ -10,6 +12,42 @@ from mail_telegram_bot.db import Account, Job, Message, Setting
 from mail_telegram_bot.schedule import next_check, next_slot
 from mail_telegram_bot.verification import ControlledActions, stage_review
 from mail_telegram_bot.verification import test_actions as run_action_test
+
+
+async def test_leader_transfer_waits_without_second_active_worker(service):
+    from sqlalchemy import text
+
+    from mail_telegram_bot.runtime import Runtime, leadership
+
+    runtime = Runtime(service)
+    assert json.loads((await runtime.health(None)).text)["status"] == "standby"
+    key = "test-leader:" + str(uuid4())
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def replacement():
+        async with leadership(service.db.engine, key):
+            entered.set()
+            await release.wait()
+
+    async with leadership(service.db.engine, key):
+        task = asyncio.create_task(replacement())
+        await asyncio.sleep(0.1)
+        assert not entered.is_set()
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        async with service.db.engine.connect() as third:
+            assert not await third.scalar(
+                text("select pg_try_advisory_lock(hashtextextended(:key, 0))"), {"key": key}
+            )
+    finally:
+        release.set()
+        await task
+    # Pooled connections must also release the session-level lock after shutdown.
+    async with leadership(service.db.engine, key):
+        runtime.active = True
+        health = json.loads((await runtime.health(None)).text)
+        assert health["status"] == "ok" and health["active"]
 
 
 async def connect_fixture(service):

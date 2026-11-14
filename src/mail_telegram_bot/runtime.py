@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import shutil
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -62,6 +63,27 @@ async def persist_updates(db, updates, config, bot_id):
     return offset
 
 
+async def wait_for_leadership(connection, key):
+    # Railway waits for the new HTTP server before stopping the old container.
+    # Standby exposes health but starts no polling or queue work until the lock transfers.
+    while not await connection.scalar(
+        text("select pg_try_advisory_lock(hashtextextended(:key, 0))"), {"key": key}
+    ):
+        await asyncio.sleep(1)
+
+
+@asynccontextmanager
+async def leadership(engine, key):
+    async with engine.connect() as connection:
+        await wait_for_leadership(connection, key)
+        try:
+            yield connection
+        finally:
+            await connection.execute(
+                text("select pg_advisory_unlock(hashtextextended(:key, 0))"), {"key": key}
+            )
+
+
 class Runtime:
     def __init__(self, service):
         self.service, self.db, self.config = service, service.db, service.config
@@ -85,6 +107,7 @@ class Runtime:
             },
         )
         self.started = now()
+        self.active = False
 
     async def poll(self, bot_id):
         bot = self.service.telegram.bot
@@ -260,7 +283,8 @@ class Runtime:
                 failed = await s.scalar(select(func.count()).select_from(Job).where(Job.state == "failed"))
             return web.json_response(
                 {
-                    "status": "ok",
+                    "status": "ok" if self.active else "standby",
+                    "active": self.active,
                     "mode": settings["mode"],
                     "paused": settings["paused"],
                     "last_success": settings["last_success"],
@@ -287,31 +311,27 @@ class Runtime:
 
     async def run(self):
         token_hash = hashlib.sha256(self.config.bot_token.get_secret_value().encode()).hexdigest()
-        async with self.db.engine.connect() as leader:
-            acquired = await leader.scalar(
-                text("select pg_try_advisory_lock(hashtextextended(:key, 0))"), {"key": "poll:" + token_hash}
-            )
-            if not acquired:
-                raise StartupError("уже запущен активный обработчик telegram для этой базы")
-            bot = self.service.telegram.bot
-            if (await bot.get_webhook_info()).url:
-                raise StartupError("у бота настроен webhook. отключите его перед запуском long polling")
-            bot_id = (await bot.get_me()).id
-            app = web.Application()
-            for path in PAGES:
-                app.router.add_get(path, information)
-            app.router.add_get("/health", self.health)
-            app.router.add_get("/metrics", self.metrics)
-            runner = web.AppRunner(app)
-            await runner.setup()
+        bot = self.service.telegram.bot
+        if (await bot.get_webhook_info()).url:
+            raise StartupError("у бота настроен webhook. отключите его перед запуском long polling")
+        bot_id = (await bot.get_me()).id
+        app = web.Application()
+        for path in PAGES:
+            app.router.add_get(path, information)
+        app.router.add_get("/health", self.health)
+        app.router.add_get("/metrics", self.metrics)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
             await web.TCPSite(runner, "0.0.0.0", self.config.port).start()
+            async with leadership(self.db.engine, "poll:" + token_hash) as leader:
+                self.active = True
 
-            async def leader_watch():
-                while True:
-                    await asyncio.sleep(10)
-                    await leader.execute(text("select 1"))
+                async def leader_watch():
+                    while True:
+                        await asyncio.sleep(10)
+                        await leader.execute(text("select 1"))
 
-            try:
                 async with self.db.sessions() as s:
                     account = await s.get(Account, 1)
                     initialize = bool(account.token_cipher and not account.cursor)
@@ -333,5 +353,6 @@ class Runtime:
                         "notice",
                     ):
                         group.create_task(self.queue.worker(lane))
-            finally:
-                await runner.cleanup()
+        finally:
+            self.active = False
+            await runner.cleanup()
