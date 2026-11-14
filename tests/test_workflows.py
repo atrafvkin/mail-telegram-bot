@@ -56,6 +56,11 @@ async def test_all_nested_inline_duplicate_attachments_and_retry_only_failed(ser
     with pytest.raises(ConnectionError):
         await drain_delivery(service, message_id)
     assert len([x for x in service.telegram.sent if x.get("name") == "same.txt"]) == 2
+    async with service.db.sessions() as s:
+        refresh = await s.scalar(select(Job).where(Job.kind == "refresh"))
+        assert refresh is not None and refresh.payload["message_id"] == message_id
+    await service.refresh(refresh)
+    assert "ожидается повтор" in service.telegram.edits[-1][1]
     await drain_delivery(service, message_id)
     documents = [x for x in service.telegram.sent if "name" in x]
     assert len(documents) == 5  # four original files plus original.eml

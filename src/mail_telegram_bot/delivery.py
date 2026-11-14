@@ -205,6 +205,13 @@ class Delivery:
                 message = await s.get(Message, message_id, with_for_update=True)
                 message.delivery = "partial"
                 message.problem = "передача части не завершена; ожидается повтор"
+                await enqueue(
+                    s,
+                    "partial-refresh:" + uid(),
+                    "notice",
+                    "refresh",
+                    {"message_id": message_id},
+                )
             raise
         async with self.db.sessions.begin() as s:
             part = await s.get(Part, part_id, with_for_update=True)
@@ -237,6 +244,8 @@ class Delivery:
             content = self.db.decrypt(part.content_cipher)
             rows = await card_buttons(s, message)
             status = f"\nдоставка: {message.delivery}; обработка: {message.processing}\nметки: {', '.join(message.labels)}"
+            if message.problem:
+                status += "\n" + message.problem
             card_id = message.card_id
         # Original card content is preserved; only the footer and callback revision change.
         await self.telegram.edit(card_id, content["text"] + status[:300], rows)
