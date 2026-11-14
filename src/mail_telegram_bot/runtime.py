@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .config import StartupError, schedule_times
 from .db import Account, Callback, Event, Job, Message, Part, Run, Setting, enqueue, now, uid
+from .public_pages import PAGES, information
 from .queue import Queue
 from .schedule import next_check
 from .telegram import authorized
@@ -297,6 +298,8 @@ class Runtime:
                 raise StartupError("у бота настроен webhook. отключите его перед запуском long polling")
             bot_id = (await bot.get_me()).id
             app = web.Application()
+            for path in PAGES:
+                app.router.add_get(path, information)
             app.router.add_get("/health", self.health)
             app.router.add_get("/metrics", self.metrics)
             runner = web.AppRunner(app)
