@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+.runtime
+oauth-client.json
+tests
+docs
+__pycache__
+.pytest_cache
+.ruff_cache
+*.pem
+*.log
+

@@ -1,0 +1,77 @@
+From: Synthetic Files <files@sender.example>
+Subject: =?utf-8?b?0YTQsNC50LvRiw==?=
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============0976039350976262559=="
+
+--===============0976039350976262559==
+Content-Type: multipart/alternative;
+ boundary="===============3297573005640858674=="
+
+--===============3297573005640858674==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+все вложения должны сохраниться.
+
+--===============3297573005640858674==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>=D1=82=D0=B0=D0=B1=D0=BB=D0=B8=D1=86=D0=B0</p><table><tr><td>1=
+</td><td>2</td></tr></table></body></html>
+
+--===============3297573005640858674==--
+
+--===============0976039350976262559==
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="same.txt"
+MIME-Version: 1.0
+
+Zmlyc3Q=
+
+--===============0976039350976262559==
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="same.txt"
+MIME-Version: 1.0
+
+c2Vjb25k
+
+--===============0976039350976262559==
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Disposition: inline; filename="../../inline.png"
+MIME-Version: 1.0
+
+aW5saW5l
+
+--===============0976039350976262559==
+Content-Type: message/rfc822
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+Content-Disposition: attachment
+
+From: Nested <nested@sender.example>
+Subject: =?utf-8?b?0LLQu9C+0LbQtdC90L3QvtC1INC/0LjRgdGM0LzQvg==?=
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============5975338814673485132=="
+
+--===============5975338814673485132==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+вложенный текст
+
+--===============5975338814673485132==
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="inner.bin"
+MIME-Version: 1.0
+
+bmVzdGVkIGZpbGU=
+
+--===============5975338814673485132==--
+
+--===============0976039350976262559==--

@@ -1,0 +1,451 @@
+{
+  "version": 1,
+  "codes": [
+    "код подтверждения",
+    "код для входа",
+    "одноразовый код",
+    "код безопасности",
+    "подтвердите вход",
+    "подтвердите адрес электронной почты",
+    "восстановление пароля",
+    "сброс пароля",
+    "verification code",
+    "sign-in code",
+    "login code",
+    "one-time code",
+    "one-time password",
+    "security code",
+    "confirm your email",
+    "verify your email",
+    "reset your password",
+    "password reset"
+  ],
+  "protections": {
+    "З4": [
+      "кассовый чек",
+      "счёт на оплату",
+      "платёж выполнен",
+      "оплата получена",
+      "платёж отклонён",
+      "invoice",
+      "payment receipt",
+      "payment received",
+      "payment failed",
+      "refund issued"
+    ],
+    "З5": [
+      "подписка продлена",
+      "автоматическое продление",
+      "предстоящее списание",
+      "пробный период заканчивается",
+      "subscription renewed",
+      "upcoming charge",
+      "trial ends",
+      "renewal notice"
+    ],
+    "З6": [
+      "заказ подтверждён",
+      "заказ оплачен",
+      "заказ отправлен",
+      "заказ отменён",
+      "номер отслеживания",
+      "order confirmed",
+      "order shipped",
+      "order cancelled",
+      "tracking number"
+    ],
+    "З7": [
+      "бронирование подтверждено",
+      "изменение рейса",
+      "посадочный талон",
+      "электронный билет",
+      "booking confirmed",
+      "reservation confirmed",
+      "flight change",
+      "boarding pass"
+    ],
+    "З8": [
+      "пароль изменён",
+      "адрес электронной почты изменён",
+      "вход с нового устройства",
+      "подозрительная активность",
+      "аккаунт заблокирован",
+      "password changed",
+      "email address changed",
+      "new sign-in",
+      "unusual activity",
+      "account suspended"
+    ],
+    "З9": [
+      "ваш отклик",
+      "ваша кандидатура",
+      "собеседование",
+      "тестовое задание",
+      "предложение о работе",
+      "application received",
+      "application status",
+      "interview invitation",
+      "job offer",
+      "job alert",
+      "вакансии"
+    ],
+    "З10": [
+      "встреча назначена",
+      "встреча перенесена",
+      "встреча отменена",
+      "запись на приём",
+      "meeting invitation",
+      "meeting rescheduled",
+      "meeting cancelled",
+      "appointment confirmation"
+    ],
+    "З11": [
+      "ваше заявление",
+      "запрос документов",
+      "проект договора",
+      "договор на подпись",
+      "visa application",
+      "residence permit",
+      "additional documents required",
+      "signature requested"
+    ],
+    "З12": [
+      "обращение зарегистрировано",
+      "ответ на обращение",
+      "письмо не доставлено",
+      "support request received",
+      "ticket updated",
+      "delivery status notification",
+      "undelivered mail returned to sender"
+    ]
+  },
+  "rules": [
+    {
+      "id": "Р1",
+      "name": "Скидки и распродажи",
+      "version": 1,
+      "enabled": true,
+      "priority": 1,
+      "action": "TRASH",
+      "unsubscribe": true,
+      "conditions": {
+        "and": [
+          {
+            "field": "mailing",
+            "op": "true"
+          },
+          {
+            "field": "subject",
+            "op": "any",
+            "values": [
+              "скидка",
+              "скидки",
+              "распродажа",
+              "промокод",
+              "sale",
+              "discount",
+              "promo code"
+            ]
+          },
+          {
+            "field": "body",
+            "op": "any",
+            "values": [
+              "купить сейчас",
+              "перейти в магазин",
+              "выбрать товары",
+              "shop now",
+              "buy now",
+              "redeem offer"
+            ]
+          }
+        ]
+      },
+      "exceptions": {
+        "or": []
+      }
+    },
+    {
+      "id": "Р2",
+      "name": "Новые коллекции",
+      "version": 1,
+      "enabled": true,
+      "priority": 2,
+      "action": "TRASH",
+      "unsubscribe": true,
+      "conditions": {
+        "and": [
+          {
+            "field": "mailing",
+            "op": "true"
+          },
+          {
+            "field": "subject",
+            "op": "any",
+            "values": [
+              "новая коллекция",
+              "новинки недели",
+              "new arrivals",
+              "new collection"
+            ]
+          },
+          {
+            "field": "body",
+            "op": "any",
+            "values": [
+              "смотреть коллекцию",
+              "выбрать товары",
+              "shop the collection",
+              "shop now"
+            ]
+          }
+        ]
+      },
+      "exceptions": {
+        "or": []
+      }
+    },
+    {
+      "id": "Р3",
+      "name": "Брошенная корзина",
+      "version": 1,
+      "enabled": true,
+      "priority": 3,
+      "action": "TRASH",
+      "unsubscribe": true,
+      "conditions": {
+        "and": [
+          {
+            "field": "mailing",
+            "op": "true"
+          },
+          {
+            "field": "subject",
+            "op": "any",
+            "values": [
+              "вы забыли товары",
+              "товары в корзине",
+              "you left something behind",
+              "your cart is waiting"
+            ]
+          },
+          {
+            "field": "body",
+            "op": "any",
+            "values": [
+              "вернуться в корзину",
+              "завершить покупку",
+              "return to your cart",
+              "complete your purchase"
+            ]
+          }
+        ]
+      },
+      "exceptions": {
+        "or": []
+      }
+    },
+    {
+      "id": "Р4",
+      "name": "Возвращение в сервис",
+      "version": 1,
+      "enabled": true,
+      "priority": 4,
+      "action": "TRASH",
+      "unsubscribe": true,
+      "conditions": {
+        "and": [
+          {
+            "field": "mailing",
+            "op": "true"
+          },
+          {
+            "field": "subject",
+            "op": "any",
+            "values": [
+              "мы скучаем",
+              "вы давно не заходили",
+              "we miss you",
+              "come back"
+            ]
+          },
+          {
+            "field": "body",
+            "op": "any",
+            "values": [
+              "вернуться в сервис",
+              "начать снова",
+              "welcome back offer",
+              "come back and save"
+            ]
+          }
+        ]
+      },
+      "exceptions": {
+        "or": []
+      }
+    },
+    {
+      "id": "Р5",
+      "name": "Рекомендации товаров",
+      "version": 1,
+      "enabled": true,
+      "priority": 5,
+      "action": "TRASH",
+      "unsubscribe": true,
+      "conditions": {
+        "and": [
+          {
+            "field": "mailing",
+            "op": "true"
+          },
+          {
+            "field": "subject",
+            "op": "any",
+            "values": [
+              "вам может понравиться",
+              "подобрали для вас",
+              "recommended for you",
+              "you might like"
+            ]
+          },
+          {
+            "field": "body",
+            "op": "any",
+            "values": [
+              "купить сейчас",
+              "выбрать товары",
+              "shop now",
+              "shop recommendations"
+            ]
+          }
+        ]
+      },
+      "exceptions": {
+        "or": []
+      }
+    },
+    {
+      "id": "Р6",
+      "name": "Переход на платный тариф",
+      "version": 1,
+      "enabled": true,
+      "priority": 6,
+      "action": "TRASH",
+      "unsubscribe": true,
+      "conditions": {
+        "and": [
+          {
+            "field": "mailing",
+            "op": "true"
+          },
+          {
+            "field": "subject",
+            "op": "any",
+            "values": [
+              "перейдите на премиум",
+              "перейдите на новый тариф",
+              "upgrade to premium",
+              "upgrade your plan"
+            ]
+          },
+          {
+            "field": "body",
+            "op": "any",
+            "values": [
+              "подключить тариф",
+              "перейти на премиум",
+              "upgrade now",
+              "choose a plan"
+            ]
+          }
+        ]
+      },
+      "exceptions": {
+        "or": []
+      }
+    },
+    {
+      "id": "Р7",
+      "name": "Информационные дайджесты",
+      "version": 1,
+      "enabled": true,
+      "priority": 7,
+      "action": "TRASH",
+      "unsubscribe": true,
+      "conditions": {
+        "and": [
+          {
+            "field": "mailing",
+            "op": "true"
+          },
+          {
+            "field": "subject",
+            "op": "any",
+            "values": [
+              "новости недели",
+              "еженедельный дайджест",
+              "newsletter",
+              "weekly roundup",
+              "monthly digest"
+            ]
+          },
+          {
+            "field": "body",
+            "op": "any",
+            "values": [
+              "читать полностью",
+              "читать все новости",
+              "read more",
+              "read the full"
+            ]
+          }
+        ]
+      },
+      "exceptions": {
+        "or": []
+      }
+    },
+    {
+      "id": "Р8",
+      "name": "Просьбы оставить отзыв",
+      "version": 1,
+      "enabled": true,
+      "priority": 8,
+      "action": "TRASH",
+      "unsubscribe": true,
+      "conditions": {
+        "and": [
+          {
+            "field": "mailing",
+            "op": "true"
+          },
+          {
+            "field": "subject",
+            "op": "any",
+            "values": [
+              "оцените покупку",
+              "оцените обслуживание",
+              "how was your experience",
+              "rate your purchase"
+            ]
+          },
+          {
+            "field": "body",
+            "op": "any",
+            "values": [
+              "оставить отзыв",
+              "пройти опрос",
+              "leave a review",
+              "take our survey"
+            ]
+          }
+        ]
+      },
+      "exceptions": {
+        "or": []
+      }
+    }
+  ],
+  "address_rules": []
+}

@@ -1,0 +1,276 @@
+import json
+import secrets
+from datetime import UTC, datetime
+
+from cryptography.fernet import Fernet
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from .config import database_url
+
+
+def now():
+    return datetime.now(UTC)
+
+
+def uid():
+    return secrets.token_urlsafe(12)
+
+
+class Base(DeclarativeBase):
+    """схема управляется только alembic."""
+
+
+class Setting(Base):
+    __tablename__ = "settings"
+    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    value: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    email: Mapped[str] = mapped_column(String, default="")
+    token_cipher: Mapped[str] = mapped_column(Text, default="")
+    start_ms: Mapped[int | None] = mapped_column(BigInteger)
+    cursor: Mapped[str | None] = mapped_column(String)
+    scan: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class Run(Base):
+    __tablename__ = "runs"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    state: Mapped[str] = mapped_column(String, default="syncing")
+    notified: Mapped[bool] = mapped_column(Boolean, default=False)
+    errors: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    __table_args__ = (UniqueConstraint("account_id", "provider_id"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), default=1)
+    provider_id: Mapped[str] = mapped_column(String)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"), index=True)
+    sender: Mapped[str] = mapped_column(String, default="", index=True)
+    received_ms: Mapped[int] = mapped_column(BigInteger, default=0)
+    content_cipher: Mapped[str | None] = mapped_column(Text)
+    labels: Mapped[list] = mapped_column(JSONB, default=list)
+    original_labels: Mapped[list] = mapped_column(JSONB, default=list)
+    history_id: Mapped[str] = mapped_column(String, default="")
+    decision: Mapped[dict] = mapped_column(JSONB, default=dict)
+    processing: Mapped[str] = mapped_column(String, default="pending")
+    delivery: Mapped[str] = mapped_column(String, default="pending")
+    unsubscribe: Mapped[str] = mapped_column(String, default="none")
+    resolved: Mapped[bool] = mapped_column(Boolean, default=False)
+    started: Mapped[bool] = mapped_column(Boolean, default=False)
+    card_id: Mapped[int | None] = mapped_column(BigInteger)
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    problem: Mapped[str | None] = mapped_column(Text)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Part(Base):
+    __tablename__ = "delivery_parts"
+    __table_args__ = (UniqueConstraint("message_id", "part_key"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), index=True)
+    part_key: Mapped[str] = mapped_column(String)
+    kind: Mapped[str] = mapped_column(String)
+    content_cipher: Mapped[str] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String, default="pending")
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    problem: Mapped[str | None] = mapped_column(Text)
+    warning_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class DecisionRecord(Base):
+    __tablename__ = "decision_history"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), index=True)
+    decision: Mapped[dict] = mapped_column(JSONB)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class SenderRule(Base):
+    __tablename__ = "sender_rules"
+    __table_args__ = (UniqueConstraint("account_id", "sender"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), default=1)
+    sender: Mapped[str] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    unsubscribe: Mapped[bool] = mapped_column(Boolean, default=False)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    def as_rule(self):
+        return {k: getattr(self, k) for k in ("sender", "action", "enabled", "unsubscribe", "version")}
+
+
+class Trust(Base):
+    __tablename__ = "unsubscribe_trust"
+    __table_args__ = (UniqueConstraint("account_id", "sender", "list_id", "domain"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), default=1)
+    sender: Mapped[str] = mapped_column(String)
+    list_id: Mapped[str] = mapped_column(String, default="")
+    domain: Mapped[str] = mapped_column(String)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_sent: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String, default="нужна настройка доверия к рассылке")
+    message_id: Mapped[str | None] = mapped_column(ForeignKey("messages.id"))
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    key: Mapped[str] = mapped_column(String, unique=True)
+    lane: Mapped[str] = mapped_column(String, index=True)
+    kind: Mapped[str] = mapped_column(String)
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"), index=True)
+    state: Mapped[str] = mapped_column(String, default="ready", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[str | None] = mapped_column(String)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class Action(Base):
+    __tablename__ = "actions"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    key: Mapped[str] = mapped_column(String, unique=True)
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), index=True)
+    kind: Mapped[str] = mapped_column(String)
+    state: Mapped[str] = mapped_column(String, default="prepared")
+    automatic: Mapped[bool] = mapped_column(Boolean, default=False)
+    before: Mapped[dict] = mapped_column(JSONB, default=dict)
+    after: Mapped[dict] = mapped_column(JSONB, default=dict)
+    delta: Mapped[dict] = mapped_column(JSONB, default=dict)
+    problem: Mapped[str | None] = mapped_column(Text)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Callback(Base):
+    __tablename__ = "callbacks"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    command: Mapped[str] = mapped_column(String)
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+    message_id: Mapped[str | None] = mapped_column(ForeignKey("messages.id"))
+    revision: Mapped[int | None] = mapped_column(Integer)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Event(Base):
+    __tablename__ = "telegram_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    cipher: Mapped[str] = mapped_column(Text)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Bulk(Base):
+    __tablename__ = "bulk_operations"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    sender: Mapped[str] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String)
+    state: Mapped[str] = mapped_column(String, default="scanning")
+    before_ms: Mapped[int] = mapped_column(BigInteger)
+    page_token: Mapped[str | None] = mapped_column(String)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class BulkItem(Base):
+    __tablename__ = "bulk_items"
+    __table_args__ = (UniqueConstraint("bulk_id", "provider_id"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    bulk_id: Mapped[str] = mapped_column(ForeignKey("bulk_operations.id"))
+    provider_id: Mapped[str] = mapped_column(String)
+    state: Mapped[str] = mapped_column(String, default="pending")
+    problem: Mapped[str | None] = mapped_column(Text)
+
+
+Index("jobs_claim", Job.lane, Job.state, Job.available)
+
+
+class Database:
+    def __init__(self, url: str, key: str):
+        self.engine = create_async_engine(database_url(url), pool_pre_ping=True, pool_size=12, max_overflow=8)
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+        self.crypto = Fernet(key.encode())
+
+    def encrypt(self, data) -> str:
+        return self.crypto.encrypt(json.dumps(data, ensure_ascii=False).encode()).decode()
+
+    def decrypt(self, cipher):
+        return json.loads(self.crypto.decrypt(cipher.encode()))
+
+    async def bootstrap(self, config):
+        async with self.sessions.begin() as s:
+            await s.execute(
+                insert(Setting)
+                .values(
+                    id=1,
+                    value={
+                        "timezone": config.initial_timezone,
+                        "schedule": config.initial_schedule,
+                        "paused": False,
+                        "mode": "review",
+                        "poll_offset": 0,
+                        "scheduler_checked": now().isoformat(),
+                        "last_success": None,
+                        "access": "not_connected",
+                    },
+                )
+                .on_conflict_do_nothing()
+            )
+            await s.execute(insert(Account).values(id=1).on_conflict_do_nothing())
+
+    async def settings(self):
+        async with self.sessions() as s:
+            return dict((await s.get(Setting, 1)).value)
+
+
+async def enqueue(s, key, lane, kind, payload=None, run_id=None):
+    await s.execute(
+        insert(Job)
+        .values(id=uid(), key=key, lane=lane, kind=kind, payload=payload or {}, run_id=run_id)
+        .on_conflict_do_nothing(index_elements=["key"])
+    )
+
+
+async def lock_message(s, message_id: str):
+    await s.execute(
+        text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": "message:" + message_id}
+    )
+
+
+def record_decision(s, message, decision):
+    value = decision.to_dict()
+    if value != message.decision:
+        s.add(DecisionRecord(message_id=message.id, decision=value))
+        message.decision = value
+
+
+async def lock_sender(s, sender):
+    await s.execute(
+        text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": "sender:" + sender}
+    )
