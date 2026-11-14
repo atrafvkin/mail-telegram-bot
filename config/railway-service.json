@@ -1,0 +1,12 @@
+{
+  "rootDirectory": "/",
+  "dockerfilePath": "Dockerfile",
+  "healthcheckPath": "/health",
+  "healthcheckTimeout": 120,
+  "restartPolicyType": "ALWAYS",
+  "sleepApplication": false,
+  "overlapSeconds": 0,
+  "drainingSeconds": 30,
+  "regions": {"iad": {"numReplicas": 1}},
+  "limits": {"memoryGB": 1, "vCPUs": 1}
+}
