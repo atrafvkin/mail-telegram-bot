@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import shutil
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from .queue import Queue
 from .schedule import next_check
 from .telegram import authorized
 from .ui import UI
+from .updates import envelope
 
 
 def latest_slot(current: datetime, timezone_name: str, schedule: str):
@@ -38,17 +40,19 @@ async def persist_updates(db, updates, config, bot_id):
         setting = await s.get(Setting, 1, with_for_update=True)
         offset = setting.value["poll_offset"]
         for update in updates:
-            data = (
-                update.model_dump(mode="json", exclude_none=True, by_alias=True)
-                if hasattr(update, "model_dump")
-                else update
-            )
+            data = envelope(update)
             offset = max(offset, data["update_id"] + 1)
             if not authorized(data, config.owner_user_id, config.owner_chat_id):
                 continue
             callback = data.get("callback_query")
-            if callback and callback.get("message", {}).get("from", {}).get("id") != bot_id:
-                continue
+            if callback and callback["message"]["from"]["id"] != bot_id:
+                # Telegram can return InaccessibleMessage without a sender for old cards.
+                cb = await s.get(Callback, callback["data"])
+                message = await s.get(Message, cb.message_id) if cb and cb.message_id else None
+                linked = message and message.card_id == callback["message"]["message_id"]
+                if not linked or message.card_chat_id not in {None, config.owner_chat_id}:
+                    print(json.dumps({"callback_update": data["update_id"], "stage": "rejected_source"}), flush=True)
+                    continue
             result = await s.execute(
                 insert(Event)
                 .values(id=data["update_id"], cipher=db.encrypt({**data, "_bot_id": bot_id}))
@@ -59,6 +63,8 @@ async def persist_updates(db, updates, config, bot_id):
                 await enqueue(
                     s, "event:" + str(data["update_id"]), "ui", "event", {"event_id": data["update_id"]}
                 )
+                if callback:
+                    print(json.dumps({"callback_update": data["update_id"], "stage": "persisted"}), flush=True)
         setting.value = {**setting.value, "poll_offset": offset}
     return offset
 
@@ -120,19 +126,19 @@ class Runtime:
                     allowed_updates=["message", "callback_query"],
                     request_timeout=40,
                 )
-                offset = await persist_updates(self.db, updates, self.config, bot_id)
                 for update in updates:
-                    if update.callback_query and authorized(
-                        update.model_dump(mode="json", by_alias=True),
-                        self.config.owner_user_id,
-                        self.config.owner_chat_id,
-                    ):
+                    data = envelope(update)
+                    callback = data.get("callback_query")
+                    if callback:
+                        permitted = authorized(data, self.config.owner_user_id, self.config.owner_chat_id)
                         try:
                             await bot.answer_callback_query(
-                                update.callback_query.id, text="записано в очередь"
+                                callback["id"], text="проверяю действие…" if permitted else "доступ только владельцу",
+                                show_alert=not permitted,
                             )
                         except TelegramAPIError:
-                            continue
+                            print(json.dumps({"callback_update": data["update_id"], "stage": "ack_unavailable"}), flush=True)
+                offset = await persist_updates(self.db, updates, self.config, bot_id)
             except TelegramAPIError as exc:
                 if type(exc).__name__ in {"TelegramConflictError", "TelegramUnauthorizedError"}:
                     raise RuntimeError(
