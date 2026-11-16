@@ -206,7 +206,19 @@ def main():
         sys.exit(2)
     except KeyboardInterrupt:
         return
-    except Exception:
+    except Exception as exc:
+        # Exception messages/locals can contain tokens and mail. Log only code locations.
+        def locations(error):
+            if isinstance(error, BaseExceptionGroup):
+                return [item for child in error.exceptions for item in locations(child)]
+            frames = []
+            tb = error.__traceback__
+            while tb:
+                frames.append(f"{Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_frame.f_code.co_name}:{tb.tb_lineno}")
+                tb = tb.tb_next
+            return [{"type": type(error).__name__, "locations": frames[-8:]}]
+
+        print(json.dumps({"service_error": locations(exc)}), file=sys.stderr)
         print(
             "сервис остановлен: ошибка интеграции или базы. проверьте healthcheck, миграции и доступы.",
             file=sys.stderr,
