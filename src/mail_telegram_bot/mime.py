@@ -1,9 +1,10 @@
 import base64
 import re
+from datetime import UTC, datetime
 from email import policy
 from email.header import decode_header, make_header
 from email.parser import BytesParser
-from email.utils import getaddresses
+from email.utils import getaddresses, parsedate_to_datetime
 
 from bs4 import BeautifulSoup
 
@@ -23,17 +24,37 @@ def header_text(value: str, problems: list[str]) -> str:
 
 
 def parse_gmail(data: dict) -> Mail:
+    try:
+        raw_date = data.get("internalDate")
+        if isinstance(raw_date, bool) or not re.fullmatch(r"[0-9]+", str(raw_date)):
+            raise ValueError("invalid timestamp")
+        received_ms = int(raw_date)
+        datetime.fromtimestamp(received_ms / 1000, UTC)
+        source = "internalDate"
+    except (ValueError, TypeError, OverflowError, OSError):
+        received_ms, source = 0, "unknown"
     mail = Mail(
         data["id"],
         data.get("threadId", ""),
-        int(data["internalDate"]),
+        received_ms,
         data.get("labelIds", []),
         str(data.get("historyId", "")),
     )
+    mail.received_source = source
     payload = data.get("payload", {})
     for item in payload.get("headers", []):
         mail.headers.setdefault(item["name"].lower(), []).append(header_text(item["value"], mail.problems))
     mail.subject = mail.header("subject")
+    if source == "unknown":
+        try:
+            if len(mail.headers.get("date", [])) != 1:
+                raise ValueError("ambiguous date")
+            date = parsedate_to_datetime(mail.header("date"))
+            if date.tzinfo is None:
+                raise ValueError("date without timezone")
+            mail.date_header_ms = int(date.timestamp() * 1000)
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
     from_values = mail.headers.get("from", [])
     pairs = getaddresses(from_values)
     try:

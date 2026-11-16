@@ -1,5 +1,6 @@
 import asyncio
 import time
+from copy import deepcopy
 from pathlib import Path
 
 from aiogram import Bot
@@ -7,6 +8,9 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputMediaDocument,
+    InputRichBlockDocument,
+    InputRichMessage,
     LinkPreviewOptions,
     ReplyParameters,
 )
@@ -96,6 +100,44 @@ class Telegram:
                 text=text,
                 reply_markup=keyboard(rows),
                 link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc):
+                raise
+
+    async def rich(self, blocks, files, rows, reply=None, silent=True):
+        """Upload all documents in one multipart sendRichMessage; retain reusable file ids."""
+        uploaded = [
+            InputRichBlockDocument(document=InputMediaDocument(media=FSInputFile(path, filename=name)))
+            for path, name in files
+        ]
+        message = await self.paced(
+            self.bot.send_rich_message,
+            chat_id=self.chat_id,
+            rich_message=InputRichMessage(blocks=[*blocks, *uploaded], skip_entity_detection=True),
+            reply_markup=keyboard(rows),
+            reply_parameters=ReplyParameters(message_id=reply) if reply else None,
+            disable_notification=silent,
+        )
+        documents = [b.document for b in message.rich_message.blocks if b.type == "document"]
+        if len(documents) != len(files):
+            raise RuntimeError("telegram не подтвердил все файлы rich message")
+        reusable = deepcopy(blocks)
+        reusable.extend(
+            {"type": "document", "document": {"type": "document", "media": document.file_id}}
+            for document in documents
+        )
+        return message.message_id, reusable
+
+    async def edit_rich(self, message_id, blocks, rows):
+        from aiogram.exceptions import TelegramBadRequest
+
+        try:
+            await self.bot.edit_message_text(
+                chat_id=self.chat_id,
+                message_id=message_id,
+                rich_message=InputRichMessage(blocks=blocks, skip_entity_detection=True),
+                reply_markup=keyboard(rows),
             )
         except TelegramBadRequest as exc:
             if "message is not modified" not in str(exc):

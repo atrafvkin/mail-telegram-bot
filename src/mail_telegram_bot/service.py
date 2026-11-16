@@ -60,9 +60,12 @@ class Service:
             message.labels, message.history_id = mail.labels, mail.history_id
             if first_fetch:
                 message.original_labels = mail.labels
-            if (not mail.incoming or start is not None and mail.received_ms < start) and not job.payload.get(
-                "force"
-            ):
+            if (
+                not mail.incoming
+                or start is not None
+                and mail.received_source == "internalDate"
+                and mail.received_ms < start
+            ) and not job.payload.get("force"):
                 message.processing, message.delivery = "excluded", "not_required"
                 return True
             message.content_cipher = self.db.encrypt(mail.to_dict())
@@ -190,9 +193,18 @@ class Service:
                         "TRASH": "в корзине",
                     }[job.payload["kind"]],
                     "stale": "письмо изменилось в почте. карточка обновлена; проверьте метки перед повтором.",
-                    "review": "режим проверки: почта не изменена",
+                    "review": {
+                        "KEEP": "режим проверки: письмо будет оставлено во входящих и отмечено прочитанным; повторный показ прекратится. сейчас почта не изменена.",
+                        "ARCHIVE": "режим проверки: письмо будет перенесено в архив и отмечено прочитанным. сейчас почта не изменена.",
+                        "TRASH": "режим проверки: письмо будет перенесено в корзину. сейчас почта не изменена.",
+                    }[job.payload["kind"]],
+                    "undone": "действие уже отменено; почтовая операция не повторялась",
                 }[result]
-                await enqueue(s, "action-result:" + job.id, "notice", "notice", {"text": text})
+                message = await s.get(Message, message_id, with_for_update=True)
+                message.operation_status = text
+                await enqueue(
+                    s, "action-result:" + job.id, "notice", "notice", {"text": text, "reply": message.card_id}
+                )
             if automatic and result == "done" and job.payload.get("decision", {}).get("unsubscribe"):
                 await enqueue(
                     s,

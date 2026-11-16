@@ -50,6 +50,9 @@ class Mail:
     html_present: bool = False
     nested_mail: bool = False
     calendar: bool = False
+    # 0 plus unknown denotes absent/invalid internalDate; never substitute polling time.
+    received_source: str = "internalDate"
+    date_header_ms: int | None = None
 
     def header(self, name: str) -> str:
         return " ".join(self.headers.get(name.lower(), []))

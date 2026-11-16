@@ -151,13 +151,50 @@ class FakeTelegram:
 
     async def document(self, path, name, reply):
         if self.fail_name == name and not self.failed_once:
+            from aiogram.exceptions import TelegramRetryAfter
+            from aiogram.methods import SendDocument
+
             self.failed_once = True
-            raise ConnectionError("synthetic upload failed")
+            raise TelegramRetryAfter(
+                method=SendDocument(chat_id=123456, document="test-file"),
+                message="synthetic rate limit",
+                retry_after=1,
+            )
         self.sent.append({"name": name, "bytes": path.read_bytes(), "reply": reply})
         return len(self.sent)
 
     async def edit(self, message_id, text, rows):
         self.edits.append((message_id, text, rows))
+
+    async def rich(self, blocks, files, rows, reply=None, silent=True):
+        documents = [{"name": name, "bytes": path.read_bytes()} for path, name in files]
+        rendered = copy.deepcopy(blocks)
+        rendered += [
+            {"type": "document", "document": {"type": "document", "media": f"file-{len(self.sent)}-{i}"}}
+            for i, _ in enumerate(files)
+        ]
+
+        def plain(value):
+            if isinstance(value, str):
+                return value
+            if isinstance(value, list):
+                return "".join(plain(v) for v in value)
+            return plain(value.get("text", ""))
+
+        self.sent.append(
+            {
+                "blocks": copy.deepcopy(blocks),
+                "text": "\n".join(plain(b) for b in blocks),
+                "documents": documents,
+                "rows": rows,
+                "reply": reply,
+                "silent": silent,
+            }
+        )
+        return len(self.sent), rendered
+
+    async def edit_rich(self, message_id, blocks, rows):
+        self.edits.append((message_id, blocks, rows))
 
 
 @pytest.fixture
@@ -195,6 +232,34 @@ async def live(db):
     async with db.sessions.begin() as s:
         settings = await s.get(Setting, 1)
         settings.value = {**settings.value, "mode": "live"}
+
+
+async def legacy_plan(service, message_id):
+    """Seed the former on-disk delivery format to exercise its migration compatibility."""
+    from mail_telegram_bot.db import Part, enqueue
+    from mail_telegram_bot.delivery import card_buttons
+    from mail_telegram_bot.domain import Mail
+
+    async with service.db.sessions.begin() as s:
+        message = await s.get(Message, message_id)
+        mail = Mail.from_dict(service.db.decrypt(message.content_cipher))
+        rows = await card_buttons(s, message)
+        parts = [("card", {"text": mail.text, "rows": rows})]
+        parts += [("attachment", {"part": vars(a)}) for a in mail.attachments]
+        if mail.html_present or mail.nested_mail or mail.problems:
+            parts.append(("raw", {"name": "оригинал.eml"}))
+        for i, (kind, content) in enumerate(parts):
+            s.add(
+                Part(
+                    message_id=message_id,
+                    part_key=str(i),
+                    kind=kind,
+                    content_cipher=service.db.encrypt(content),
+                    position=i,
+                )
+            )
+        message.started, message.card_type, message.delivery = True, "legacy", "sending"
+        await enqueue(s, "legacy-parts:" + message_id, "delivery", "parts", {"message_id": message_id})
 
 
 def job(kind, message_id=None, **payload):

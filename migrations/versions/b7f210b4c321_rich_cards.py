@@ -1,4 +1,5 @@
 """persistent card format and destination, additive legacy-compatible migration"""
+
 import sqlalchemy as sa
 from alembic import op
 

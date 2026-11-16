@@ -1,11 +1,13 @@
 import asyncio
 import hashlib
 import json
+import os
 import shutil
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import aiogram
 from aiogram.exceptions import TelegramAPIError
 from aiohttp import web
 from sqlalchemy import delete, func, select, text, update
@@ -49,10 +51,25 @@ async def persist_updates(db, updates, config, bot_id):
                 # Telegram can return InaccessibleMessage without a sender for old cards.
                 cb = await s.get(Callback, callback["data"])
                 message = await s.get(Message, cb.message_id) if cb and cb.message_id else None
-                linked = message and message.card_id == callback["message"]["message_id"]
+                linked = message and (
+                    message.card_id == callback["message"]["message_id"]
+                    or await s.scalar(
+                        select(Part.id)
+                        .where(
+                            Part.message_id == message.id,
+                            Part.telegram_id == callback["message"]["message_id"],
+                            Part.state == "sent",
+                            Part.kind.in_(["card", "rich", "retired_card", "retired_rich"]),
+                        )
+                        .limit(1)
+                    )
+                )
                 if not linked or message.card_chat_id not in {None, config.owner_chat_id}:
-                    print(json.dumps({"callback_update": data["update_id"], "stage": "rejected_source"}), flush=True)
-                    continue
+                    print(
+                        json.dumps({"callback_update": data["update_id"], "stage": "rejected_source"}),
+                        flush=True,
+                    )
+                    data["_source_rejected"] = True
             result = await s.execute(
                 insert(Event)
                 .values(id=data["update_id"], cipher=db.encrypt({**data, "_bot_id": bot_id}))
@@ -64,7 +81,9 @@ async def persist_updates(db, updates, config, bot_id):
                     s, "event:" + str(data["update_id"]), "ui", "event", {"event_id": data["update_id"]}
                 )
                 if callback:
-                    print(json.dumps({"callback_update": data["update_id"], "stage": "persisted"}), flush=True)
+                    print(
+                        json.dumps({"callback_update": data["update_id"], "stage": "persisted"}), flush=True
+                    )
         setting.value = {**setting.value, "poll_offset": offset}
     return offset
 
@@ -114,6 +133,7 @@ class Runtime:
         )
         self.started = now()
         self.active = False
+        self.last_poll = None
 
     async def poll(self, bot_id):
         bot = self.service.telegram.bot
@@ -126,6 +146,7 @@ class Runtime:
                     allowed_updates=["message", "callback_query"],
                     request_timeout=40,
                 )
+                self.last_poll = now().isoformat()
                 for update in updates:
                     data = envelope(update)
                     callback = data.get("callback_query")
@@ -133,11 +154,17 @@ class Runtime:
                         permitted = authorized(data, self.config.owner_user_id, self.config.owner_chat_id)
                         try:
                             await bot.answer_callback_query(
-                                callback["id"], text="проверяю действие…" if permitted else "доступ только владельцу",
+                                callback["id"],
+                                text="проверяю действие…" if permitted else "доступ только владельцу",
                                 show_alert=not permitted,
                             )
                         except TelegramAPIError:
-                            print(json.dumps({"callback_update": data["update_id"], "stage": "ack_unavailable"}), flush=True)
+                            print(
+                                json.dumps(
+                                    {"callback_update": data["update_id"], "stage": "ack_unavailable"}
+                                ),
+                                flush=True,
+                            )
                 offset = await persist_updates(self.db, updates, self.config, bot_id)
             except TelegramAPIError as exc:
                 if type(exc).__name__ in {"TelegramConflictError", "TelegramUnauthorizedError"}:
@@ -291,6 +318,10 @@ class Runtime:
                 {
                     "status": "ok" if self.active else "standby",
                     "active": self.active,
+                    "commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA", "local"),
+                    "aiogram": aiogram.__version__,
+                    "card_version": 2,
+                    "last_poll": self.last_poll,
                     "mode": settings["mode"],
                     "paused": settings["paused"],
                     "last_success": settings["last_success"],

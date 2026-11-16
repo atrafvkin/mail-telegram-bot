@@ -1,10 +1,11 @@
 import asyncio
 import tempfile
-from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from sqlalchemy import select, text
 
+from .cards import CARD_VERSION, definitions, status_text
 from .db import (
     Account,
     Callback,
@@ -20,14 +21,13 @@ from .db import (
     uid,
 )
 from .domain import Attachment, Mail, original_url
-from .telegram import chunks
 
 BUTTONS = [
-    ("оставить", "KEEP"),
-    ("архив", "ARCHIVE"),
-    ("удалить", "TRASH"),
-    ("всегда архивировать", "ALWAYS_ARCHIVE"),
-    ("всегда удалять", "ALWAYS_TRASH"),
+    ("Оставить", "KEEP"),
+    ("Архив", "ARCHIVE"),
+    ("Удалить", "TRASH"),
+    ("Всегда архивировать", "ALWAYS_ARCHIVE"),
+    ("Всегда удалять", "ALWAYS_TRASH"),
 ]
 
 
@@ -81,44 +81,16 @@ class Delivery:
                     message.run_id,
                 )
                 return True
-            account = await s.get(Account, 1)
-            date = datetime.fromtimestamp(mail.received_ms / 1000, UTC).isoformat()
-            url = original_url(account.email, mail.provider_id)
-            metadata = (
-                f"от: {mail.sender_name} <{mail.sender}>\nтема: {mail.subject}\nполучено: {date}\n"
-                f"оригинал: {url}\nвложения: {len(mail.attachments)}\n"
-            )
-            metadata += "\n".join(f"{i + 1}. {a.name}: {a.size} байт" for i, a in enumerate(mail.attachments))
-            if mail.problems:
-                metadata += "\nнужна проверка: " + "; ".join(mail.problems)
-            metadata += (
-                f"\nрешение: {message.decision.get('action', 'SHOW')}, {message.decision.get('rule_id', '')}"
-            )
-            if settings["mode"] == "review":
-                metadata += "\nрежим проверки: почта не изменяется"
-            all_text = metadata + "\n\n" + (mail.text or "[текст отсутствует; см. вложения и оригинал]")
-            text_parts = chunks(all_text, self.config.telegram_text_limit - 400)
             rows = await card_buttons(s, message)
-            definitions = []
-            for i, value in enumerate(text_parts):
-                value = f"письмо {message.id} · часть {i + 1}/{len(text_parts)}\n" + value
-                definitions.append(
-                    (
-                        f"text:{i}",
-                        "card" if i == 0 else "text",
-                        {"text": value, "rows": rows if i == 0 else None},
-                    )
-                )
-            for part in mail.attachments:
-                definitions.append(("file:" + part.key, "attachment", {"part": vars(part)}))
-            if mail.html_present or mail.problems or mail.nested_mail:
-                definitions.append(("original", "raw", {"name": "оригинал.eml"}))
-            for i, (key, kind, content) in enumerate(definitions):
+            parts = definitions(mail, message.id, rows, settings["mode"])
+            message.card_type, message.card_version = "rich", CARD_VERSION
+            message.card_chat_id = self.config.owner_chat_id
+            for i, (key, kind, content) in enumerate(parts):
                 s.add(
                     Part(
                         id=uid(),
                         message_id=message_id,
-                        part_key=key,
+                        part_key=key + ":" + uid(),
                         kind=kind,
                         content_cipher=self.db.encrypt(content),
                         position=i,
@@ -137,9 +109,194 @@ class Delivery:
         return True
 
     async def part(self, message_id):
+        # A second worker must not send the same pending part during a slow upload.
+        async with self.db.engine.begin() as connection:
+            locked = await connection.scalar(
+                text("select pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": "delivery:" + message_id},
+            )
+            if not locked:
+                return False
+            async with self.db.sessions() as s:
+                message = await s.get(Message, message_id)
+                rich = message.card_type == "rich"
+            return await self._rich_part(message_id) if rich else await self._legacy_part(message_id)
+
+    async def uncertain(self, part_id):
+        async with self.db.sessions.begin() as s:
+            part = await s.get(Part, part_id, with_for_update=True)
+            part.state = "uncertain"
+            message = await s.get(Message, part.message_id, with_for_update=True)
+            message.delivery = "uncertain"
+            message.problem = (
+                "telegram не подтвердил отправку; автоматический повтор остановлен во избежание дубля"
+            )
+            await enqueue(
+                s,
+                "uncertain:" + part.id,
+                "notice",
+                "notice",
+                {
+                    "text": f"письмо {message.id}: {message.problem}. нужна сверка сообщения в чате.",
+                    "reply": message.card_id,
+                },
+            )
+
+    async def _rich_part(self, message_id):
+        async with self.db.sessions.begin() as s:
+            message = await s.get(Message, message_id, with_for_update=True)
+            parts = list(
+                (
+                    await s.scalars(
+                        select(Part)
+                        .where(Part.message_id == message_id, Part.kind.in_(["rich", "oversized"]))
+                        .order_by(Part.position)
+                    )
+                ).all()
+            )
+            interrupted = next((p for p in parts if p.state in {"sending", "uncertain"}), None)
+            if interrupted:
+                part_id = interrupted.id
+            else:
+                pending = next((p for p in parts if p.state == "pending"), None)
+                if not pending:
+                    complete = bool(parts) and all(p.state == "sent" for p in parts)
+                    message.delivery = "complete" if complete else "partial"
+                    message.problem = (
+                        None if complete else "не все файлы доставлены; подробности в предупреждении"
+                    )
+                    if message.content_cipher:
+                        mail = Mail.from_dict(self.db.decrypt(message.content_cipher))
+                        if any("кодиров" in p or "mime" in p for p in mail.problems):
+                            message.delivery = "partial"
+                            message.problem = "разбор неполный; доступен исходный файл письма"
+                    return True
+                part_id = pending.id
+                content = self.db.decrypt(pending.content_cipher)
+                provider_id, card_id, position = message.provider_id, message.card_id, pending.position
+                silent = True
+                if not card_id and message.run_id:
+                    run = await s.get(Run, message.run_id, with_for_update=True)
+                    silent, run.notified = run.notified, True
+        if interrupted:
+            await self.uncertain(part_id)
+            return True
+        self.config.temp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        uploading = False
+        try:
+            with tempfile.TemporaryDirectory(dir=self.config.temp_dir, prefix="mailbot-") as folder:
+                files, omitted = [], []
+                for index, item in enumerate(content["files"]):
+                    path = Path(folder) / str(index)
+                    attachment = Attachment(**item["part"]) if item["kind"] == "attachment" else None
+                    if attachment and attachment.size > self.config.telegram_document_limit:
+                        omitted.append((index, item["name"]))
+                        continue
+                    if attachment:
+                        await self.provider.attachment(provider_id, attachment, path)
+                    elif item["kind"] == "raw":
+                        await self.provider.raw(provider_id, path)
+                    else:
+                        path.write_text(item["text"], encoding="utf-8")
+                    if path.stat().st_size > self.config.telegram_document_limit:
+                        omitted.append((index, item["name"]))
+                        continue
+                    files.append((path, item["name"]))
+                async with self.db.sessions.begin() as s:
+                    part = await s.get(Part, part_id, with_for_update=True)
+                    for index, name in omitted:
+                        key = f"blocked:{part_id}:{index}"
+                        existing = await s.scalar(
+                            select(Part).where(Part.message_id == message_id, Part.part_key == key)
+                        )
+                        if not existing:
+                            blocked = Part(
+                                id=uid(),
+                                message_id=message_id,
+                                part_key=key,
+                                kind="oversized",
+                                content_cipher=self.db.encrypt(content["files"][index]),
+                                position=10_000 + position * 50 + index,
+                                state="blocked",
+                                problem=f"{name}: превышен лимит telegram {self.config.telegram_document_limit} байт",
+                            )
+                            s.add(blocked)
+                            await enqueue(
+                                s,
+                                "warning:" + blocked.id,
+                                "notice",
+                                "notice",
+                                {
+                                    "text": "доставлено частично: " + blocked.problem,
+                                    "reply": card_id,
+                                },
+                            )
+                    part.state = "sending"
+                blocks = list(content["blocks"])
+                if omitted:
+                    blocks.append(
+                        {
+                            "type": "paragraph",
+                            "text": "доставлено частично: файлы сверх лимита не приложены; см. предупреждение",
+                        }
+                    )
+                uploading = True
+                telegram_id, rendered = await self.telegram.rich(
+                    blocks, files, content["rows"], reply=card_id, silent=silent
+                )
+                # Persist response before releasing the send lock; refresh jobs only edit this id.
+                async with self.db.sessions.begin() as s:
+                    part = await s.get(Part, part_id, with_for_update=True)
+                    part.telegram_id, part.state = telegram_id, "sent"
+                    part.content_cipher = self.db.encrypt({**content, "rendered": rendered})
+                    message = await s.get(Message, message_id, with_for_update=True)
+                    if not message.card_id:
+                        message.card_id = telegram_id
+                    message.card_chat_id = self.config.owner_chat_id
+                return False
+        except (TelegramBadRequest, TelegramRetryAfter):
+            # An explicit rejection means no message was created; ordinary retries are safe.
+            async with self.db.sessions.begin() as s:
+                part = await s.get(Part, part_id, with_for_update=True)
+                part.state = "pending"
+            raise
+        except Exception:
+            if uploading:
+                await self.uncertain(part_id)
+                return True
+            async with self.db.sessions.begin() as s:
+                message = await s.get(Message, message_id, with_for_update=True)
+                message.delivery, message.problem = (
+                    "partial",
+                    "подготовка файлов не завершена; ожидается повтор",
+                )
+            raise
+
+    async def _legacy_part(self, message_id):
         async with self.db.sessions.begin() as s:
             await lock_message(s, message_id)
             message = await s.get(Message, message_id, with_for_update=True)
+            uncertain = await s.scalar(
+                select(Part)
+                .where(Part.message_id == message_id, Part.state.in_(["sending", "uncertain"]))
+                .limit(1)
+            )
+            if uncertain:
+                uncertain.state, message.delivery = "uncertain", "uncertain"
+                message.problem = (
+                    "telegram не подтвердил отправку; автоматический повтор остановлен во избежание дубля"
+                )
+                await enqueue(
+                    s,
+                    "uncertain:" + uncertain.id,
+                    "notice",
+                    "notice",
+                    {
+                        "text": f"письмо {message.id}: {message.problem}",
+                        "reply": message.card_id,
+                    },
+                )
+                return True
             part = await s.scalar(
                 select(Part)
                 .where(Part.message_id == message_id, Part.state == "pending")
@@ -170,8 +327,11 @@ class Delivery:
                 silent = True
                 part_id, provider_id, card_id = part.id, message.provider_id, message.card_id
             kind = part.kind
+        uploading = False
         try:
             if kind in {"card", "text"}:
+                await self.mark_sending(part_id)
+                uploading = True
                 telegram_id = await self.telegram.text(
                     content["text"] + ("\nдоставка: отправляется" if kind == "card" else ""),
                     rows=content.get("rows"),
@@ -199,8 +359,21 @@ class Delivery:
                             part_id, f"{name}: {path.stat().st_size} байт; превышен лимит telegram"
                         )
                         return False
+                    await self.mark_sending(part_id)
+                    uploading = True
                     telegram_id = await self.telegram.document(path, name, card_id)
+        except (TelegramBadRequest, TelegramRetryAfter):
+            async with self.db.sessions.begin() as s:
+                part = await s.get(Part, part_id, with_for_update=True)
+                part.state = "pending"
+                message = await s.get(Message, message_id, with_for_update=True)
+                message.delivery, message.problem = "partial", "передача части не завершена; ожидается повтор"
+                await enqueue(s, "partial-refresh:" + uid(), "notice", "refresh", {"message_id": message_id})
+            raise
         except Exception:
+            if uploading:
+                await self.uncertain(part_id)
+                return True
             async with self.db.sessions.begin() as s:
                 message = await s.get(Message, message_id, with_for_update=True)
                 message.delivery = "partial"
@@ -221,6 +394,11 @@ class Delivery:
                 message.card_id = telegram_id
         return False
 
+    async def mark_sending(self, part_id):
+        async with self.db.sessions.begin() as s:
+            part = await s.get(Part, part_id, with_for_update=True)
+            part.state = "sending"
+
     async def block(self, part_id, reason):
         async with self.db.sessions.begin() as s:
             part = await s.get(Part, part_id, with_for_update=True)
@@ -234,18 +412,73 @@ class Delivery:
             )
 
     async def refresh_card(self, message_id):
+        async with self.db.engine.begin() as connection:
+            await connection.execute(
+                text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": "card-edit:" + message_id},
+            )
+            return await self._refresh_card(message_id)
+
+    async def _refresh_card(self, message_id):
         async with self.db.sessions.begin() as s:
+            await lock_message(s, message_id)
             message = await s.get(Message, message_id)
             if not message.card_id:
                 return
+            if message.card_chat_id not in {None, self.config.owner_chat_id}:
+                raise ValueError("карточка принадлежит другому чату")
+            if message.card_type == "rich":
+                parts = list(
+                    (
+                        await s.scalars(
+                            select(Part)
+                            .where(Part.message_id == message_id, Part.kind == "rich", Part.state == "sent")
+                            .order_by(Part.position)
+                        )
+                    ).all()
+                )
+                rows = await card_buttons(s, message)
+                if any(not p.content_cipher for p in parts):
+                    await self.recovery(s, message)
+                    return
+                edits = [(p.telegram_id, self.db.decrypt(p.content_cipher).get("rendered")) for p in parts]
+                status = status_text(message)
+                # Persist callbacks first, so an immediate click can resolve them.
+                card_id = message.card_id
+            else:
+                edits = None
+        if edits is not None:
+            for telegram_id, blocks in edits:
+                if blocks is None:
+                    raise ValueError("не сохранена структура rich-карточки")
+                await self.telegram.edit_rich(
+                    telegram_id, [*blocks, {"type": "footer", "text": status}], rows
+                )
+            return
+        async with self.db.sessions.begin() as s:
+            message = await s.get(Message, message_id)
             part = await s.scalar(select(Part).where(Part.message_id == message_id, Part.kind == "card"))
             if not part or not part.content_cipher:
+                await self.recovery(s, message)
                 return
             content = self.db.decrypt(part.content_cipher)
             rows = await card_buttons(s, message)
-            status = f"\nдоставка: {message.delivery}; обработка: {message.processing}\nметки: {', '.join(message.labels)}"
-            if message.problem:
-                status += "\n" + message.problem
+            status = "\n" + status_text(message)
             card_id = message.card_id
         # Original card content is preserved; only the footer and callback revision change.
         await self.telegram.edit(card_id, content["text"] + status[:300], rows)
+
+    async def recovery(self, s, message):
+        cb = Callback(id=uid(), command="view", payload={"message_id": message.id})
+        s.add(cb)
+        await enqueue(
+            s,
+            "expired-card:" + message.id + ":" + str(message.revision),
+            "notice",
+            "notice",
+            {
+                "text": f"карточка письма {message.id} устарела: текст удалён по сроку хранения. кнопка восстановит только это письмо.",
+                "reply": message.card_id,
+                "rows": [[("получить актуальную карточку", cb.id)]],
+            },
+        )

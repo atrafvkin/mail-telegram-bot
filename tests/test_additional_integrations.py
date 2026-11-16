@@ -1,4 +1,4 @@
-from conftest import ROOT, job, live, save_mail
+from conftest import ROOT, job, legacy_plan, live, save_mail
 from sqlalchemy import select
 from test_end_to_end import drain
 from test_security_api import signed_message
@@ -127,22 +127,22 @@ async def test_partial_delivery_exhaustion_remains_visible_and_retry_finishes_on
 ):
     mail = parse_eml((ROOT / "tests/fixtures/attachments.eml").read_bytes(), received_ms=2000)
     message_id = await save_mail(service, mail)
-    real_document = service.telegram.document
+    real_download = service.provider.attachment
 
-    async def broken(path, name, reply):
-        if name == "../../inline.png":
+    async def broken(message_id, part, path):
+        if part.name == "../../inline.png":
             raise ConnectionError("synthetic unavailable")
-        return await real_document(path, name, reply)
+        return await real_download(message_id, part, path)
 
-    monkeypatch.setattr(service.telegram, "document", broken)
-    await service.delivery.plan(message_id)
+    monkeypatch.setattr(service.provider, "attachment", broken)
+    await legacy_plan(service, message_id)
     runtime = Runtime(service)
     await drain(runtime)
     async with service.db.sessions() as s:
         assert (await s.get(Message, message_id)).delivery == "partial"
         assert await s.scalar(select(Job).where(Job.kind == "parts", Job.state == "failed"))
     assert len([x for x in service.telegram.sent if x.get("name") == "same.txt"]) == 2
-    monkeypatch.setattr(service.telegram, "document", real_document)
+    monkeypatch.setattr(service.provider, "attachment", real_download)
     await UI(service).command(job("command", command="retry"))
     await drain(runtime)
     async with service.db.sessions() as s:
@@ -187,7 +187,7 @@ async def test_malformed_mime_is_not_reported_as_complete(service):
     async with service.db.sessions() as s:
         row = await s.get(Message, message_id)
         assert row.delivery == "partial" and "разбор неполный" in row.problem
-    assert any(x.get("name") == "оригинал.eml" for x in service.telegram.sent)
+    assert any(d["name"] == "оригинал.eml" for x in service.telegram.sent for d in x.get("documents", []))
 
 
 async def test_code_already_in_trash_is_delivered_without_restoring_mail(service):

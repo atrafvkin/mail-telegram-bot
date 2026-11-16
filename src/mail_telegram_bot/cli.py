@@ -214,7 +214,9 @@ def main():
             frames = []
             tb = error.__traceback__
             while tb:
-                frames.append(f"{Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_frame.f_code.co_name}:{tb.tb_lineno}")
+                frames.append(
+                    f"{Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_frame.f_code.co_name}:{tb.tb_lineno}"
+                )
                 tb = tb.tb_next
             return [{"type": type(error).__name__, "locations": frames[-8:]}]
 

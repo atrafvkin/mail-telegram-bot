@@ -2,7 +2,8 @@ import copy
 from datetime import timedelta
 
 import pytest
-from conftest import ROOT, job, live, save_mail
+from aiogram.exceptions import TelegramRetryAfter
+from conftest import ROOT, job, legacy_plan, live, save_mail
 from sqlalchemy import func, select
 
 from mail_telegram_bot.db import (
@@ -52,8 +53,8 @@ async def test_all_nested_inline_duplicate_attachments_and_retry_only_failed(ser
     assert len(mail.attachments) == 4 and mail.nested_mail and mail.html_present
     message_id = await save_mail(service, mail)
     service.telegram.fail_name = "../../inline.png"
-    await service.delivery.plan(message_id)
-    with pytest.raises(ConnectionError):
+    await legacy_plan(service, message_id)
+    with pytest.raises(TelegramRetryAfter):
         await drain_delivery(service, message_id)
     assert len([x for x in service.telegram.sent if x.get("name") == "same.txt"]) == 2
     async with service.db.sessions() as s:
@@ -237,6 +238,7 @@ async def test_initialization_race_is_closed_by_history(service, ordinary):
 async def test_foreign_and_repeated_events_callbacks_are_durable_and_deduplicated(service, ordinary):
     message_id = await save_mail(service, ordinary)
     await service.delivery.plan(message_id)
+    await drain_delivery(service, message_id)
     async with service.db.sessions() as s:
         callback = await s.scalar(select(Callback).where(Callback.command == "TRASH"))
     event = {

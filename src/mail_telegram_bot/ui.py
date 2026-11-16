@@ -51,14 +51,54 @@ class UI:
             data = self.db.decrypt(event.cipher)
             if not authorized(data, self.config.owner_user_id, self.config.owner_chat_id):
                 return True
+            if data.get("_source_rejected"):
+                await self.emit(
+                    s,
+                    job.id,
+                    "карточка не подтверждена: надёжной связи с письмом нет. действие не выполнено. /start",
+                )
+                return True
             if "callback_query" in data:
                 callback_data = data["callback_query"].get("data", "")
                 cb = await s.get(Callback, callback_data, with_for_update=True)
-                if not cb or cb.used:
-                    await self.emit(s, job.id, "это действие уже обработано или кнопка устарела. /start")
+                if not cb:
+                    await self.emit(
+                        s, job.id, "кнопка устарела: надёжной связи с письмом нет. откройте /start."
+                    )
                     return True
                 if cb.message_id:
                     message = await s.get(Message, cb.message_id, with_for_update=True)
+                    origin_id = data["callback_query"].get("message", {}).get("message_id")
+                    linked_part = await s.scalar(
+                        select(Part.id)
+                        .where(
+                            Part.message_id == cb.message_id,
+                            Part.telegram_id == origin_id,
+                            Part.kind.in_(["card", "rich", "retired_card", "retired_rich"]),
+                            Part.state == "sent",
+                        )
+                        .limit(1)
+                    )
+                    if (
+                        not message
+                        or message.card_chat_id not in {None, self.config.owner_chat_id}
+                        or (message.card_id != origin_id and not linked_part)
+                    ):
+                        await self.emit(
+                            s, job.id, "кнопка не соответствует сохранённой карточке. действие не выполнено."
+                        )
+                        return True
+                    if cb.used:
+                        await self.emit(
+                            s,
+                            job.id,
+                            "это нажатие уже обработано. "
+                            + (message.operation_status or "результат обновляется в карточке."),
+                        )
+                        await enqueue(
+                            s, "repeat-card:" + job.id, "notice", "refresh", {"message_id": message.id}
+                        )
+                        return True
                     if not message or cb.revision != message.revision:
                         await self.emit(s, job.id, "карточка устарела. актуальное состояние обновляется.")
                         if message:
@@ -67,6 +107,13 @@ class UI:
                             )
                         cb.used = True
                         return True
+                    if message.card_chat_id is None:
+                        message.card_chat_id = self.config.owner_chat_id
+                elif cb.used:
+                    await self.emit(
+                        s, job.id, "это действие уже обработано. откройте /start для нового меню."
+                    )
+                    return True
                 cb.used = True
                 payload = {**cb.payload}
                 if cb.message_id:
@@ -124,6 +171,13 @@ class UI:
             result = await self.service.actions.undo(payload["action_id"])
             async with self.db.sessions.begin() as s:
                 await self.emit(s, job.id, result)
+                action = await s.get(Action, payload["action_id"])
+                if action:
+                    message = await s.get(Message, action.message_id, with_for_update=True)
+                    message.operation_status = result
+                    await enqueue(
+                        s, "undo-refresh:" + job.id, "notice", "refresh", {"message_id": action.message_id}
+                    )
             return True
         if command == "set_rule":
             sender, action = payload["sender"], payload["action"]
@@ -153,8 +207,13 @@ class UI:
                 await self.emit(
                     s,
                     job.id,
-                    f"точный адрес: {sender}\nдействие: {action.lower()}\n"
-                    "область: текущий аккаунт, новые письма и ещё не начатые доставки; включая коды и вложения",
+                    f"правило {'отключено' if action == 'OFF' else 'сохранено'}. точный адрес: {sender}\nдействие: {action.lower()}\n"
+                    "область: текущий аккаунт, новые письма и ещё не начатые доставки; включая коды и вложения.\n"
+                    + (
+                        "режим проверки: сейчас почта не изменена. правило применяется к почте только в live."
+                        if (await s.get(Setting, 1)).value["mode"] == "review"
+                        else "правило действует в live."
+                    ),
                     rows,
                 )
             return True
@@ -172,7 +231,7 @@ class UI:
                         [
                             await self.button(
                                 s,
-                                "сохранить и применить к этому письму",
+                                "подтвердить сохранение правила",
                                 "set_rule",
                                 {
                                     "sender": message.sender,
@@ -189,7 +248,13 @@ class UI:
                         job.id,
                         f"точный адрес: {message.sender}\nдействие: {action.lower()}\n"
                         "правило действует на все письма этого адреса, включая коды и вложения. "
-                        "старые письма автоматически не обрабатываются. отписка выключена.",
+                        "старые письма автоматически не обрабатываются. отписка выключена.\n"
+                        + (
+                            "режим проверки: после подтверждения правило будет сохранено, но сейчас почта не изменится. "
+                            "изменения почты начнутся только в live."
+                            if (await s.get(Setting, 1)).value["mode"] == "review"
+                            else "правило будет сохранено после подтверждения."
+                        ),
                         rows,
                     )
             elif command in {"pause", "resume", "pause_menu", "schedule", "timezone", "mode", "settings"}:
@@ -295,33 +360,33 @@ class UI:
                 await self.emit(s, job.id, "\n".join(lines) or "писем в этом разделе нет", rows)
             elif command == "view":
                 message = await s.get(Message, payload["message_id"], with_for_update=True)
-                if message.started:
-                    parts = list((await s.scalars(select(Part).where(Part.message_id == message.id))).all())
-                    if any(not p.content_cipher for p in parts):
-                        from sqlalchemy import delete
-
-                        await s.execute(delete(Part).where(Part.message_id == message.id))
-                        message.started, message.card_id = False, None
-                        await enqueue(
-                            s, "reload:" + job.id, "fetch", "fetch", {"message_id": message.id, "force": True}
-                        )
-                    else:
-                        if message.delivery == "complete":
-                            for part in parts:
-                                part.state, part.telegram_id = "pending", None
-                            message.card_id = None
-                        else:
-                            for part in parts:
-                                if part.state == "blocked":
-                                    part.state = "pending"
-                        await enqueue(
-                            s, "redeliver:" + job.id, "delivery", "parts", {"message_id": message.id}
-                        )
+                if message.delivery == "uncertain":
+                    await self.emit(
+                        s,
+                        job.id,
+                        "результат отправки не подтверждён. повтор остановлен, чтобы не создать дубль; нужна сверка в чате.",
+                    )
+                elif message.started and message.delivery not in {"complete", "not_required"}:
+                    await enqueue(s, "redeliver:" + job.id, "delivery", "parts", {"message_id": message.id})
+                    await self.emit(
+                        s,
+                        job.id,
+                        "недоставленные части поставлены в очередь; переданные файлы не повторяются",
+                    )
                 else:
+                    # Explicit request for this exact mail; keep old card bindings for callbacks.
+                    parts = list((await s.scalars(select(Part).where(Part.message_id == message.id))).all())
+                    for part in parts:
+                        if not part.kind.startswith("retired_"):
+                            part.kind = "retired_" + part.kind
+                    message.started, message.card_id = False, None
+                    message.revision += 1
                     await enqueue(
                         s, "view:" + job.id, "delivery", "deliver", {"message_id": message.id, "force": True}
                     )
-                await self.emit(s, job.id, "письмо поставлено в очередь доставки со всеми вложениями")
+                    await self.emit(
+                        s, job.id, "это письмо поставлено в очередь новой карточки со всеми вложениями"
+                    )
             elif command == "rules":
                 offset = int(payload.get("offset", 0))
                 rules = list(
