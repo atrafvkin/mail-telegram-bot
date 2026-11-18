@@ -303,7 +303,7 @@ class UI:
                     f"часовой пояс: {value['timezone']}\nпоследняя успешная проверка: {value['last_success']}\n"
                     f"следующая проверка: {next_check(value, now())}\n"
                     f"доступ: {value['access']}\nочередь: {queue_size}; ошибок: {failed}\n"
-                    "/schedule 09:00,19:00\n/timezone Europe/Moscow\n/mode live: включить изменения почты\n"
+                    "/schedule 10:00,12:00,14:00,16:00,18:00,20:00,22:00\n/timezone Europe/Moscow\n/mode live: включить изменения почты\n"
                     "/mode review: проверять без изменений",
                     rows,
                 )

@@ -4,8 +4,9 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from .domain import Mail
+from .presentation import UNAVAILABLE, fallback
 
-CARD_VERSION = 2
+CARD_VERSION = 3
 MEDIA_LIMIT = 50
 # Conservative UTF-8 byte budget, reserving space for status/filenames.
 TEXT_BUDGET = 28_000
@@ -39,8 +40,10 @@ def receipt(mail: Mail):
         return "📅 Получено: ", "время получения неизвестно"
 
 
-def definitions(mail: Mail, message_id, rows, mode):
+def definitions(mail: Mail, message_id, rows, mode, prepared=None):
     """One rich part normally; split only when Telegram's 50-file limit requires it."""
+    prepared = prepared or fallback(mail)
+    summary = " ".join(prepared["summary_sentences_ru"]) if prepared["summary_valid"] else UNAVAILABLE
     label, date = receipt(mail)
     sender = mail.sender_name or mail.sender or "отправитель неизвестен"
     subject = mail.subject or "без темы"
@@ -54,8 +57,8 @@ def definitions(mail: Mail, message_id, rows, mode):
         ),
         paragraph(["Тема: ", utf8_prefix(subject, 2000) if header_large else subject]),
     ]
-    body = mail.text or "[текст отсутствует; см. вложения и оригинал]"
-    if header_large or len((header_plain + body).encode("utf-8")) > TEXT_BUDGET:
+    body = prepared["formatted_body"] or "[текст отсутствует; см. вложения и оригинал]"
+    if header_large or len((header_plain + summary + body).encode("utf-8")) > TEXT_BUDGET:
         full = header_plain + "\n\n" + body
         files.append({"kind": "text", "name": "полный-текст.txt", "text": full})
         body = (
@@ -69,7 +72,12 @@ def definitions(mail: Mail, message_id, rows, mode):
     groups = [files[i : i + MEDIA_LIMIT] for i in range(0, len(files), MEDIA_LIMIT)] or [[]]
     result = []
     for index, group in enumerate(groups):
-        blocks = header + [{"type": "divider"}]
+        blocks = header + [
+            paragraph(bold("Кратко · GPT")),
+            paragraph(summary),
+            {"type": "divider"},
+            paragraph(bold("Текст письма")),
+        ]
         blocks.append(paragraph(body if index == 0 else "продолжение файлов того же письма"))
         if len(groups) > 1:
             blocks.append(

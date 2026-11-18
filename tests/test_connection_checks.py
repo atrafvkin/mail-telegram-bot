@@ -180,13 +180,13 @@ async def test_scheduler_waits_for_oauth(service):
     async with service.db.sessions.begin() as s:
         setting = await s.get(Setting, 1)
         setting.value = {**setting.value, "scheduler_checked": "2020-01-01T00:00:00+00:00"}
-    await Runtime(service).schedule_tick()
+    await Runtime(service).schedule_tick(datetime(2026, 11, 18, 9, tzinfo=UTC))
     async with service.db.sessions() as s:
         assert await s.scalar(select(func.count()).select_from(Job)) == 0
     async with service.db.sessions.begin() as s:
         setting = await s.get(Setting, 1)
         setting.value = {**setting.value, "access": "ok"}
-    await Runtime(service).schedule_tick()
+    await Runtime(service).schedule_tick(datetime(2026, 11, 18, 9, tzinfo=UTC))
     async with service.db.sessions() as s:
         assert await s.scalar(select(func.count()).select_from(Job).where(Job.kind == "sync")) == 1
 

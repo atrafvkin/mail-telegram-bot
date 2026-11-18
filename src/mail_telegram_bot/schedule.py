@@ -25,3 +25,18 @@ def next_check(settings, current):
     if settings["access"] not in {"connected", "ok"}:
         return "после подключения gmail"
     return next_slot(current, settings["timezone"], settings["schedule"]).strftime("%d.%m.%Y %H:%M мск")
+
+
+def daytime(current, timezone_name, schedule):
+    local = current.astimezone(ZoneInfo(timezone_name))
+    times = schedule_times(schedule)
+    start = datetime.combine(local.date(), datetime.strptime(times[0], "%H:%M").time(), local.tzinfo)
+    end = datetime.combine(local.date(), datetime.strptime(times[-1], "%H:%M").time(), local.tzinfo)
+    return start <= local < end
+
+
+def scheduling_window(current, timezone_name, schedule):
+    # The last slot is included for its first minute; late restarts wait until morning.
+    local = current.astimezone(ZoneInfo(timezone_name))
+    last = schedule_times(schedule)[-1]
+    return daytime(current, timezone_name, schedule) or local.strftime("%H:%M") == last

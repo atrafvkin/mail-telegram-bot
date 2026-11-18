@@ -2,7 +2,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.fernet import Fernet
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,13 +32,23 @@ class Config(BaseSettings):
     token_encryption_key: SecretStr
     google_client_file: Path = Path("oauth-client.json")
     initial_timezone: str = "Europe/Moscow"
-    initial_schedule: str = "09:00,19:00"
+    initial_schedule: str = "10:00,12:00,14:00,16:00,18:00,20:00,22:00"
     rules_path: Path = Path("config/rules.yaml")
     port: int = 8080
     temp_dir: Path = Path(".runtime/tmp")
     content_retention_days: int = 7
     telegram_text_limit: int = 4096
     telegram_document_limit: int = 50_000_000
+
+    gpt_enabled: bool = True
+    openai_api_key: SecretStr = SecretStr("")
+    openai_model: str = "gpt-6-luna"
+    openai_timeout_seconds: float = Field(default=30, gt=0, le=30)
+    openai_max_attempts: int = Field(default=2, ge=1, le=2)
+    openai_concurrency: int = Field(default=2, ge=1, le=2)
+    openai_max_input_bytes: int = Field(default=24_000, ge=1000)
+    openai_max_output_tokens: int = Field(default=32_000, ge=1000, le=128_000)
+    openai_token_budget: int = Field(default=60_000, ge=2000)
 
     @field_validator("owner_user_id", "owner_chat_id")
     @classmethod

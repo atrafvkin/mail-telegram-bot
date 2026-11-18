@@ -14,10 +14,10 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from .config import StartupError, schedule_times
-from .db import Account, Callback, Event, Job, Message, Part, Run, Setting, enqueue, now, uid
+from .db import Callback, Event, Job, Message, Part, Presentation, Run, Setting, enqueue, now, uid
 from .public_pages import PAGES, information
 from .queue import Queue
-from .schedule import next_check
+from .schedule import next_check, scheduling_window
 from .telegram import authorized
 from .ui import UI
 from .updates import envelope
@@ -180,6 +180,8 @@ class Runtime:
             value = dict(settings.value)
             if value["paused"] or value["access"] not in {"connected", "ok"}:
                 return
+            if not scheduling_window(current, value["timezone"], value["schedule"]):
+                return
             slot = latest_slot(current, value["timezone"], value["schedule"])
             if slot <= datetime.fromisoformat(value["scheduler_checked"]):
                 return
@@ -188,11 +190,16 @@ class Runtime:
                 select(Job.id).where(Job.kind == "sync", Job.state.in_(["ready", "running"]))
             )
             if active:
+                # The existing cursor scan covers the missed slots; do not create a second catch-up.
+                settings.value = {**value, "scheduler_checked": current.isoformat()}
                 return
-            run = Run(id=uid())
+            run = Run(id=uid(), automatic=True)
             s.add(run)
             await s.flush()
-            await enqueue(s, "schedule:" + slot.isoformat(), "sync", "sync", run_id=run.id)
+            await enqueue(s, "schedule:" + slot.isoformat(), "sync", "sync", run_id=run.id, automatic=True)
+            local_slot = slot.astimezone(ZoneInfo(value["timezone"]))
+            if local_slot.strftime("%H:%M") == schedule_times(value["schedule"])[-1]:
+                self.queue.grace_runs[run.id] = slot + timedelta(minutes=30)
             settings.value = {**value, "scheduler_checked": current.isoformat()}
 
     async def summaries(self):
@@ -244,7 +251,15 @@ class Runtime:
                     if not messages and not errors
                     else "результат проверки\n" + "\n".join(f"{k}: {v}" for k, v in counts.items())
                 )
-                await enqueue(s, "summary:" + run.id + ":" + uid(), "notice", "notice", {"text": text_value})
+                await enqueue(
+                    s,
+                    "summary:" + run.id + ":" + uid(),
+                    "notice",
+                    "notice",
+                    {"text": text_value},
+                    run.id,
+                    automatic=run.automatic,
+                )
                 run.state = "complete" if not errors else "errors"
                 if not errors:
                     settings = await s.get(Setting, 1, with_for_update=True)
@@ -273,6 +288,9 @@ class Runtime:
             if ids:
                 await s.execute(update(Message).where(Message.id.in_(ids)).values(content_cipher=None))
                 await s.execute(update(Part).where(Part.message_id.in_(ids)).values(content_cipher=""))
+                await s.execute(
+                    update(Presentation).where(Presentation.message_id.in_(ids)).values(content_cipher="")
+                )
             await s.execute(
                 delete(Event).where(
                     Event.created < cutoff,
@@ -320,7 +338,11 @@ class Runtime:
                     "active": self.active,
                     "commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA", "local"),
                     "aiogram": aiogram.__version__,
-                    "card_version": 2,
+                    "card_version": 3,
+                    "openai_model": getattr(self.config, "openai_model", "gpt-6-luna"),
+                    "gpt_enabled": getattr(self.config, "gpt_enabled", True),
+                    "schedule": settings["schedule"],
+                    "timezone": settings["timezone"],
                     "last_poll": self.last_poll,
                     "mode": settings["mode"],
                     "paused": settings["paused"],
@@ -369,15 +391,12 @@ class Runtime:
                         await asyncio.sleep(10)
                         await leader.execute(text("select 1"))
 
-                async with self.db.sessions() as s:
-                    account = await s.get(Account, 1)
-                    initialize = bool(account.token_cipher and not account.cursor)
-                if initialize:
-                    await self.service.sync.request()
                 async with asyncio.TaskGroup() as group:
                     group.create_task(self.poll(bot_id))
                     group.create_task(leader_watch())
                     group.create_task(self.housekeeping())
+                    for _ in range(getattr(self.config, "openai_concurrency", 2)):
+                        group.create_task(self.queue.worker("presentation"))
                     for lane in (
                         "sync",
                         "fetch",

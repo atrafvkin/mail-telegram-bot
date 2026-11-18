@@ -129,6 +129,7 @@ def parse_gmail(data: dict) -> Mail:
         if mime == "text/html":
             mail.html_present = True
             soup = BeautifulSoup(text, "html.parser")
+            mail.preserve_layout = mail.preserve_layout or bool(soup.select("table, pre, code"))
             if soup.select("blockquote, .gmail_quote, .yahoo_quoted"):
                 mail.problems.append("цитата в html: автоматическая фильтрация отключена")
             for el in soup(["script", "style", "head"]):

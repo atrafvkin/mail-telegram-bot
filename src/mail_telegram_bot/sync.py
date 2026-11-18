@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from .db import Account, Job, Message, Run, Setting, enqueue, now, uid
@@ -18,6 +18,10 @@ class Synchronizer:
                 select(Job).where(Job.kind == "sync", Job.state.in_(["ready", "running"]))
             )
             if existing:
+                # Explicit manual check can resume an automatic scan even at night.
+                run = await s.get(Run, existing.run_id, with_for_update=True)
+                run.automatic = False
+                await s.execute(update(Job).where(Job.run_id == run.id).values(automatic=False))
                 return existing.run_id
             run = Run(id=uid())
             s.add(run)

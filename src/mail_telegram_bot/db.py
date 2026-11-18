@@ -1,5 +1,6 @@
 import json
 import secrets
+from contextvars import ContextVar
 from datetime import UTC, datetime
 
 from cryptography.fernet import Fernet
@@ -30,6 +31,9 @@ def uid():
     return secrets.token_urlsafe(12)
 
 
+job_origin = ContextVar("job_origin", default=(False, None))
+
+
 class Base(DeclarativeBase):
     """схема управляется только alembic."""
 
@@ -55,6 +59,7 @@ class Run(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
     created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     state: Mapped[str] = mapped_column(String, default="syncing")
+    automatic: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     notified: Mapped[bool] = mapped_column(Boolean, default=False)
     errors: Mapped[int] = mapped_column(Integer, default=0)
 
@@ -101,6 +106,25 @@ class Part(Base):
     telegram_id: Mapped[int | None] = mapped_column(BigInteger)
     problem: Mapped[str | None] = mapped_column(Text)
     warning_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Presentation(Base):
+    __tablename__ = "presentations"
+    __table_args__ = (UniqueConstraint("account_id", "provider_id", "source_hash"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), index=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    provider_id: Mapped[str] = mapped_column(String)
+    source_hash: Mapped[str] = mapped_column(String)
+    model: Mapped[str] = mapped_column(String)
+    prompt_version: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String)
+    content_cipher: Mapped[str] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    request_id: Mapped[str | None] = mapped_column(String)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    usage: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class DecisionRecord(Base):
@@ -153,6 +177,7 @@ class Job(Base):
     state: Mapped[str] = mapped_column(String, default="ready", index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     available: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    automatic: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", index=True)
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_token: Mapped[str | None] = mapped_column(String)
     error: Mapped[str | None] = mapped_column(Text)
@@ -253,10 +278,22 @@ class Database:
             return dict((await s.get(Setting, 1)).value)
 
 
-async def enqueue(s, key, lane, kind, payload=None, run_id=None):
+async def enqueue(s, key, lane, kind, payload=None, run_id=None, *, automatic=None):
+    inherited, inherited_run = job_origin.get()
+    automatic = inherited if automatic is None else automatic
+    run_id = run_id or (inherited_run if automatic else None)
+    if automatic and run_id:
+        run = await s.get(Run, run_id)
+        if run is not None and not run.automatic:
+            automatic = False
+    # Slow model calls have their own workers; uploads and UI remain independent.
+    if kind == "deliver":
+        lane = "presentation"
     await s.execute(
         insert(Job)
-        .values(id=uid(), key=key, lane=lane, kind=kind, payload=payload or {}, run_id=run_id)
+        .values(
+            id=uid(), key=key, lane=lane, kind=kind, payload=payload or {}, run_id=run_id, automatic=automatic
+        )
         .on_conflict_do_nothing(index_elements=["key"])
     )
 

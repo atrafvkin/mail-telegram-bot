@@ -12,7 +12,7 @@ from sqlalchemy import select
 from test_end_to_end import drain
 from test_workflows import drain_delivery
 
-from mail_telegram_bot.cards import receipt
+from mail_telegram_bot.cards import CARD_VERSION, receipt
 from mail_telegram_bot.db import Action, Callback, Event, Job, Message, Part, SenderRule, Setting
 from mail_telegram_bot.domain import Attachment
 from mail_telegram_bot.mime import parse_gmail
@@ -115,7 +115,7 @@ async def test_rich_one_message_with_original_document_bytes(service, ordinary, 
             1,
             123456,
             "rich",
-            2,
+            CARD_VERSION,
             "complete",
         )
     await service.delivery.refresh_card(mid)
@@ -135,7 +135,7 @@ async def test_long_text_safe_blocks_and_no_sender_name(service, ordinary):
     assert len(service.telegram.sent) == 1
     assert "показано начало" in card["text"]
     assert ordinary.sender in card["text"]
-    assert ordinary.text in next(
+    assert ordinary.text.rstrip() in next(
         d["bytes"].decode() for d in card["documents"] if d["name"] == "полный-текст.txt"
     )
     assert card["blocks"][0]["text"][0] == "📅 Получено: "

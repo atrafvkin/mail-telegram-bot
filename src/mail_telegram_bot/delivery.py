@@ -21,6 +21,7 @@ from .db import (
     uid,
 )
 from .domain import Attachment, Mail, original_url
+from .presentation import Presenter, source_hash
 
 BUTTONS = [
     ("Оставить", "KEEP"),
@@ -50,11 +51,49 @@ class Delivery:
             config,
         )
 
+        self.presenter = Presenter(db, config)
+
     async def plan(self, message_id, force=False):
+        # Decide before disclosure, release row locks while waiting for the model.
         async with self.db.sessions.begin() as s:
             await lock_message(s, message_id)
             message = await s.get(Message, message_id, with_for_update=True)
-            if message.started:
+            settings = (await s.get(Setting, 1)).value
+            if message.started or (message.resolved and not force):
+                return True
+            if settings["paused"]:
+                return False
+            if not message.content_cipher:
+                await enqueue(
+                    s, "reload:" + uid(), "fetch", "fetch", {"message_id": message_id, "force": force}
+                )
+                return True
+            mail = Mail.from_dict(self.db.decrypt(message.content_cipher))
+            await lock_sender(s, mail.sender)
+            rule = await s.scalar(
+                select(SenderRule).where(SenderRule.sender == mail.sender, SenderRule.account_id == 1)
+            )
+            decision = await asyncio.to_thread(self.engine.decide, mail, rule.as_rule() if rule else None)
+            if not force and not decision.deliver and settings["mode"] == "live":
+                await enqueue(
+                    s,
+                    "process-again:" + uid(),
+                    "process",
+                    "process",
+                    {"message_id": message_id},
+                    message.run_id,
+                )
+                return True
+        prepared = await self.presenter.prepare(message_id, mail)
+        if prepared is None:
+            return False
+        return await self._plan(message_id, force, prepared, source_hash(mail))
+
+    async def _plan(self, message_id, force, prepared, digest):
+        async with self.db.sessions.begin() as s:
+            await lock_message(s, message_id)
+            message = await s.get(Message, message_id, with_for_update=True)
+            if message.started or (message.resolved and not force):
                 return True
             if not message.content_cipher:
                 await enqueue(
@@ -68,6 +107,8 @@ class Delivery:
             )
             decision = await asyncio.to_thread(self.engine.decide, mail, rule.as_rule() if rule else None)
             settings = (await s.get(Setting, 1)).value
+            if settings["paused"] or source_hash(mail) != digest:
+                return False
             record_decision(s, message, decision)
             if not force and not decision.deliver and settings["mode"] == "live":
                 if settings["paused"]:
@@ -82,7 +123,7 @@ class Delivery:
                 )
                 return True
             rows = await card_buttons(s, message)
-            parts = definitions(mail, message.id, rows, settings["mode"])
+            parts = definitions(mail, message.id, rows, settings["mode"], prepared)
             message.card_type, message.card_version = "rich", CARD_VERSION
             message.card_chat_id = self.config.owner_chat_id
             for i, (key, kind, content) in enumerate(parts):
@@ -109,6 +150,8 @@ class Delivery:
         return True
 
     async def part(self, message_id):
+        if (await self.db.settings())["paused"]:
+            return False
         # A second worker must not send the same pending part during a slow upload.
         async with self.db.engine.begin() as connection:
             locked = await connection.scalar(

@@ -5,20 +5,28 @@ from datetime import timedelta
 from aiogram.exceptions import TelegramRetryAfter
 from sqlalchemy import or_, select, update
 
-from .db import Job, Message, Setting, enqueue, now, uid
+from .db import Job, Message, Setting, enqueue, job_origin, now, uid
 from .provider import AccessLost
+from .schedule import daytime
 
 
 class Queue:
     def __init__(self, db, handlers):
         self.db, self.handlers = db, handlers
+        self.grace_runs = {}
+        self.clock = now
 
     async def claim(self, lane):
+        current = self.clock()
+        settings = await self.db.settings()
+        permitted_runs = [run for run, until in self.grace_runs.items() if current <= until]
+        day = daytime(current, settings["timezone"], settings["schedule"])
         async with self.db.sessions.begin() as s:
             job = await s.scalar(
                 select(Job)
                 .where(
                     Job.lane == lane,
+                    or_(Job.automatic.is_(False), day, Job.run_id.in_(permitted_runs)),
                     Job.available <= now(),
                     or_(Job.state == "ready", (Job.state == "running") & (Job.lease_until < now())),
                 )
@@ -44,6 +52,8 @@ class Queue:
                     raise RuntimeError("потеря аренды задачи")
 
     async def execute(self, job):
+        origin_token = job_origin.set((job.automatic, job.run_id))
+
         async def operation():
             return await self.handlers[job.kind](job)
 
@@ -55,6 +65,8 @@ class Queue:
                 heartbeat.result()
                 raise RuntimeError("heartbeat остановлен")
             complete = operation_task.result()
+            if complete is not False and job.key.startswith("summary:"):
+                self.grace_runs.pop(job.run_id, None)
             async with self.db.sessions.begin() as s:
                 await s.execute(
                     update(Job)
@@ -113,6 +125,7 @@ class Queue:
                         },
                     )
         finally:
+            job_origin.reset(origin_token)
             heartbeat.cancel()
             operation_task.cancel()
             for task in (heartbeat, operation_task):

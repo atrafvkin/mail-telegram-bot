@@ -294,15 +294,15 @@ async def test_settings_rules_pause_survive_bootstrap_and_schedule_coalesces(ser
         }
     await service.db.bootstrap(service.config)
     runtime = Runtime(service)
-    await runtime.schedule_tick()
+    await runtime.schedule_tick(now().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=1))
     async with service.db.sessions() as s:
         assert (await s.get(Setting, 1)).value["schedule"] == "08:30,20:30"
         assert await s.scalar(select(func.count()).select_from(Job).where(Job.kind == "sync")) == 0
     async with service.db.sessions.begin() as s:
         settings = await s.get(Setting, 1)
         settings.value = {**settings.value, "paused": False}
-    await runtime.schedule_tick()
-    await runtime.schedule_tick()
+    await runtime.schedule_tick(now().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=1))
+    await runtime.schedule_tick(now().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=1))
     async with service.db.sessions() as s:
         assert await s.scalar(select(func.count()).select_from(Job).where(Job.kind == "sync")) == 1
     await service.actions.set_sender(ordinary.sender, "OFF")

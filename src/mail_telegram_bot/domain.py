@@ -47,6 +47,7 @@ class Mail:
     headers: dict[str, list[str]] = field(default_factory=dict)
     attachments: list[Attachment] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    preserve_layout: bool = False
     html_present: bool = False
     nested_mail: bool = False
     calendar: bool = False
