@@ -47,7 +47,16 @@ class Actions:
             await s.flush()
             return rule.id
 
-    async def perform(self, message_id, kind, key, automatic=False, expected_revision=None, rule_guard=False):
+    async def perform(
+        self,
+        message_id,
+        kind,
+        key,
+        automatic=False,
+        expected_revision=None,
+        rule_guard=False,
+        review_only=False,
+    ):
         # Persist intent before network mutation, then reconcile ambiguous outcomes on retry.
         async with self.db.sessions.begin() as s:
             await lock_message(s, message_id)
@@ -56,6 +65,8 @@ class Actions:
             action = await s.scalar(select(Action).where(Action.key == key))
             if action and action.state in {"done", "review", "stale", "undone", "superseded"}:
                 return action.state
+            if automatic and message.triage_state != "open":
+                return "superseded"
             if automatic and settings["paused"]:
                 return "paused"
             current = await self.provider.state(message.provider_id)
@@ -70,7 +81,7 @@ class Actions:
                     delta=delta_for(kind, current["labels"]),
                 )
                 s.add(action)
-                if not await self.may_mutate(settings, message, automatic):
+                if review_only or not await self.may_mutate(settings, message, automatic):
                     action.state = "review"
                     message.processing = "review"
                     return "review"

@@ -129,6 +129,10 @@ class Runtime:
                 "bulk_apply": service.bulk_apply,
                 "event": self.ui.event,
                 "command": self.ui.command,
+                "menu": service.menu,
+                "cleanup": service.triage.cleanup,
+                "undo_triage": service.triage.undo,
+                "repair_keyboard": service.repair_keyboard,
             },
         )
         self.started = now()
@@ -394,6 +398,7 @@ class Runtime:
                         await asyncio.sleep(10)
                         await leader.execute(text("select 1"))
 
+                await self.service.triage.migrate_history()
                 async with asyncio.TaskGroup() as group:
                     group.create_task(self.poll(bot_id))
                     group.create_task(leader_watch())
@@ -410,6 +415,7 @@ class Runtime:
                         "bulk",
                         "ui",
                         "notice",
+                        "cleanup",
                     ):
                         group.create_task(self.queue.worker(lane))
         finally:

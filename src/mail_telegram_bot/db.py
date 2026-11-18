@@ -87,6 +87,9 @@ class Message(Base):
     card_chat_id: Mapped[int | None] = mapped_column(BigInteger)
     card_type: Mapped[str] = mapped_column(String, default="legacy", server_default="legacy")
     card_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    triage_state: Mapped[str] = mapped_column(String, default="open", server_default="open")
+    resolution_id: Mapped[str | None] = mapped_column(String)
+    generation: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     operation_status: Mapped[str] = mapped_column(Text, default="", server_default="")
     revision: Mapped[int] = mapped_column(Integer, default=0)
     problem: Mapped[str | None] = mapped_column(Text)
@@ -105,6 +108,9 @@ class Part(Base):
     state: Mapped[str] = mapped_column(String, default="pending")
     telegram_id: Mapped[int | None] = mapped_column(BigInteger)
     problem: Mapped[str | None] = mapped_column(Text)
+    generation: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    telegram_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     warning_sent: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
@@ -198,6 +204,40 @@ class Action(Base):
     created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class Resolution(Base):
+    __tablename__ = "resolutions"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    key: Mapped[str] = mapped_column(String, unique=True)
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), index=True)
+    generation: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String)
+    mode: Mapped[str] = mapped_column(String)
+    state: Mapped[str] = mapped_column(String, default="processing")
+    action_id: Mapped[str | None] = mapped_column(ForeignKey("actions.id"))
+    mail_state: Mapped[str] = mapped_column(String, default="pending")
+    rule_before: Mapped[dict] = mapped_column(JSONB, default=dict)
+    rule_after: Mapped[dict] = mapped_column(JSONB, default=dict)
+    result: Mapped[str] = mapped_column(Text, default="")
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CleanupTarget(Base):
+    __tablename__ = "cleanup_targets"
+    __table_args__ = (UniqueConstraint("chat_id", "telegram_id"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    resolution_id: Mapped[str] = mapped_column(ForeignKey("resolutions.id"), index=True)
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"))
+    generation: Mapped[int] = mapped_column(Integer)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    telegram_id: Mapped[int] = mapped_column(BigInteger)
+    telegram_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str] = mapped_column(String)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    state: Mapped[str] = mapped_column(String, default="pending")
+    problem: Mapped[str | None] = mapped_column(Text)
+
+
 class Callback(Base):
     __tablename__ = "callbacks"
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
@@ -286,6 +326,10 @@ async def enqueue(s, key, lane, kind, payload=None, run_id=None, *, automatic=No
         run = await s.get(Run, run_id)
         if run is not None and not run.automatic:
             automatic = False
+    if kind in {"parts", "deliver"} and payload and "generation" not in payload:
+        message = await s.get(Message, payload["message_id"])
+        if message:
+            payload = {**payload, "generation": message.generation}
     # Slow model calls have their own workers; uploads and UI remain independent.
     if kind == "deliver":
         lane = "presentation"

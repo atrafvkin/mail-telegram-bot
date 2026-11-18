@@ -3,7 +3,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from .actions import Actions
@@ -15,6 +15,7 @@ from .db import (
     Callback,
     Job,
     Message,
+    Part,
     SenderRule,
     Setting,
     Trust,
@@ -29,6 +30,7 @@ from .domain import Mail
 from .provider import ProviderError
 from .sync import Synchronizer
 from .telegram import chunks
+from .triage import Triage
 from .unsubscribe import UnsubscribeBlocked, safe_post, target_url, verify_dkim
 
 
@@ -44,6 +46,7 @@ class Service:
         self.actions = Actions(db, provider, engine)
         self.sync = Synchronizer(db, provider)
         self.delivery = Delivery(db, provider, telegram, engine, config)
+        self.triage = Triage(self)
 
     async def fetch(self, job):
         async with self.db.sessions() as s:
@@ -87,7 +90,7 @@ class Service:
         async with self.db.sessions.begin() as s:
             await lock_message(s, job.payload["message_id"])
             message = await s.get(Message, job.payload["message_id"], with_for_update=True)
-            if message.started or message.resolved:
+            if message.started or message.resolved or message.triage_state != "open":
                 return True
             mail = Mail.from_dict(self.db.decrypt(message.content_cipher))
             rule = await s.scalar(
@@ -123,10 +126,14 @@ class Service:
         return True
 
     async def deliver(self, job):
-        return await self.delivery.plan(job.payload["message_id"], force=job.payload.get("force", False))
+        return await self.delivery.plan(
+            job.payload["message_id"],
+            force=job.payload.get("force", False),
+            generation=job.payload.get("generation"),
+        )
 
     async def parts(self, job):
-        result = await self.delivery.part(job.payload["message_id"])
+        result = await self.delivery.part(job.payload["message_id"], generation=job.payload.get("generation"))
         if result:
             async with self.db.sessions.begin() as s:
                 await enqueue(s, "refresh:" + uid(), "notice", "refresh", job.payload)
@@ -136,14 +143,85 @@ class Service:
         await self.delivery.refresh_card(job.payload["message_id"])
         return True
 
+    async def menu(self, job):
+        from aiogram.exceptions import TelegramBadRequest
+
+        async with self.db.engine.begin() as conn:
+            await conn.execute(text("select pg_advisory_xact_lock(hashtextextended('ui-menu',0))"))
+            settings = await self.db.settings()
+            mid = (
+                settings.get("menu_message_id")
+                if settings.get("menu_chat_id") == self.config.owner_chat_id
+                else None
+            )
+            if mid:
+                try:
+                    await self.telegram.edit(mid, job.payload["text"], job.payload.get("rows") or [])
+                    return True
+                except TelegramBadRequest as exc:
+                    if "message to edit not found" not in str(exc).lower():
+                        raise
+            mid = await self.telegram.text(job.payload["text"], rows=job.payload.get("rows"))
+            async with self.db.sessions.begin() as s:
+                setting = await s.get(Setting, 1, with_for_update=True)
+                setting.value = {
+                    **setting.value,
+                    "menu_message_id": int(mid),
+                    "menu_chat_id": self.config.owner_chat_id,
+                }
+        return True
+
+    async def repair_keyboard(self, job):
+        async with self.db.engine.begin() as conn:
+            await conn.execute(
+                text("select pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                {"key": "card-edit:" + job.payload["message_id"]},
+            )
+            return await self._repair_keyboard(job)
+
+    async def _repair_keyboard(self, job):
+        from aiogram.exceptions import TelegramBadRequest
+
+        from .delivery import card_buttons
+
+        async with self.db.sessions.begin() as s:
+            message = await s.get(Message, job.payload["message_id"], with_for_update=True)
+            if message.triage_state != "open":
+                return True
+            rows = await card_buttons(s, message)
+            parts = (
+                await s.scalars(
+                    select(Part).where(
+                        Part.message_id == message.id,
+                        Part.generation == message.generation,
+                        Part.kind.in_(["rich", "card", "retired_card", "retired_rich"]),
+                        Part.state == "sent",
+                    )
+                )
+            ).all()
+        for part in parts:
+            if part.telegram_chat_id == self.config.owner_chat_id:
+                try:
+                    sent = await self.telegram.markup(part.telegram_id, rows)
+                except TelegramBadRequest as exc:
+                    if "message to edit not found" in str(exc).lower():
+                        continue
+                    raise
+                if getattr(sent, "date", None):
+                    async with self.db.sessions.begin() as s:
+                        (await s.get(Part, part.id)).telegram_date = sent.date
+        return True
+
     async def action(self, job):
         automatic = job.payload.get("automatic", False)
+        if not automatic:
+            return await self.triage.perform(job)
         message_id = job.payload["message_id"]
         if automatic:
             async with self.db.sessions() as s:
                 message = await s.get(Message, message_id)
                 existing = await s.scalar(select(Action).where(Action.key == job.key))
-                if message.resolved and not existing:
+                if (message.resolved or message.triage_state != "open") and not existing:
                     return True
                 if not existing:
                     mail = await self.provider.get(message.provider_id)
@@ -185,26 +263,6 @@ class Service:
                 )
                 return True
             await enqueue(s, "refresh:" + job.id, "notice", "refresh", {"message_id": message_id})
-            if not automatic:
-                text = {
-                    "done": {
-                        "KEEP": "оставлено во входящих и отмечено прочитанным",
-                        "ARCHIVE": "в архиве",
-                        "TRASH": "в корзине",
-                    }[job.payload["kind"]],
-                    "stale": "письмо изменилось в почте. карточка обновлена; проверьте метки перед повтором.",
-                    "review": {
-                        "KEEP": "режим проверки: письмо будет оставлено во входящих и отмечено прочитанным; повторный показ прекратится. сейчас почта не изменена.",
-                        "ARCHIVE": "режим проверки: письмо будет перенесено в архив и отмечено прочитанным. сейчас почта не изменена.",
-                        "TRASH": "режим проверки: письмо будет перенесено в корзину. сейчас почта не изменена.",
-                    }[job.payload["kind"]],
-                    "undone": "действие уже отменено; почтовая операция не повторялась",
-                }[result]
-                message = await s.get(Message, message_id, with_for_update=True)
-                message.operation_status = text
-                await enqueue(
-                    s, "action-result:" + job.id, "notice", "notice", {"text": text, "reply": message.card_id}
-                )
             if automatic and result == "done" and job.payload.get("decision", {}).get("unsubscribe"):
                 await enqueue(
                     s,

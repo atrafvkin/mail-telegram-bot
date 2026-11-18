@@ -12,12 +12,17 @@ def identity(value):
 
 
 def message_envelope(message, include_text=False):
+    from datetime import datetime
+
     chat = field(message, "chat")
     result = {
         "message_id": field(message, "message_id"),
         "from": identity(field(message, "from")),
         "chat": {"id": field(chat, "id"), "type": field(chat, "type")},
     }
+    date = field(message, "date")
+    if date:
+        result["date"] = int(date.timestamp()) if isinstance(date, datetime) else date
     if include_text:
         result["text"] = field(message, "text", "") or ""
     return result

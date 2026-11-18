@@ -27,13 +27,15 @@ def database_uri(tmp_path_factory):
     else:
         server = pgserver.get_server(tmp_path_factory.mktemp("pg") / "data", cleanup_mode="delete")
         url = server.get_uri()
-    subprocess.run(
+    result = subprocess.run(
         [str(ROOT / ".venv/bin/alembic"), "upgrade", "head"],
         cwd=ROOT,
         env={**os.environ, "DATABASE_URL": url},
-        check=True,
         capture_output=True,
+        text=True,
     )
+    if result.returncode:
+        raise RuntimeError(result.stderr)
     yield url
     if server:
         server.cleanup()
@@ -144,6 +146,9 @@ class FakeTelegram:
         self.edits = []
         self.fail_name = None
         self.failed_once = False
+        self.deleted = []
+        self.marked = []
+        self.markups = []
 
     async def text(self, text, rows=None, reply=None, silent=True):
         self.sent.append({"text": text, "rows": rows, "reply": reply, "silent": silent})
@@ -165,6 +170,17 @@ class FakeTelegram:
 
     async def edit(self, message_id, text, rows):
         self.edits.append((message_id, text, rows))
+        if 0 < message_id <= len(self.sent):
+            self.sent[message_id - 1].update(text=text, rows=rows)
+
+    async def delete(self, message_id):
+        self.deleted.append(message_id)
+
+    async def mark_resolved(self, message_id, kind, value):
+        self.marked.append((message_id, kind, value))
+
+    async def markup(self, message_id, rows):
+        self.markups.append((message_id, rows))
 
     async def rich(self, blocks, files, rows, reply=None, silent=True):
         documents = [{"name": name, "bytes": path.read_bytes()} for path, name in files]

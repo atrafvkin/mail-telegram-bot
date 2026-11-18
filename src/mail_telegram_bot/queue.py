@@ -5,7 +5,7 @@ from datetime import timedelta
 from aiogram.exceptions import TelegramRetryAfter
 from sqlalchemy import or_, select, update
 
-from .db import Job, Message, Setting, enqueue, job_origin, now, uid
+from .db import Job, Message, Resolution, Setting, enqueue, job_origin, now, uid
 from .provider import AccessLost
 from .schedule import daytime
 
@@ -112,18 +112,37 @@ class Queue:
                 if message_id and current.state == "failed":
                     message = await s.get(Message, message_id, with_for_update=True)
                     if message:
+                        if current.kind == "action" and not current.payload.get("automatic"):
+                            from .triage import result_menu
+
+                            resolution = await s.scalar(
+                                select(Resolution).where(Resolution.key == current.key)
+                            )
+                            if resolution:
+                                resolution.result = f"действие не завершено: {safe_error}. карточка сохранена; повторите незавершённую задачу в последних действиях."
+                                if resolution.rule_after:
+                                    resolution.result += (
+                                        " правило уже сохранено; повтор не создаст его заново."
+                                    )
+                                message.operation_status = resolution.result
+                                await result_menu(s, "failed:" + current.id, resolution.result)
                         message.problem = f"задача {current.kind} не завершена: {safe_error}"
                         if current.kind in {"parts", "deliver"}:
                             message.delivery = "partial"
-                    await enqueue(
-                        s,
-                        "job-failed:" + current.id,
-                        "notice",
-                        "notice",
-                        {
-                            "text": f"задача не завершена: {current.kind}; ошибка: {safe_error}. повтор доступен в настройках и списке писем."
-                        },
-                    )
+                    failure = f"задача не завершена: {current.kind}; ошибка: {safe_error}. повтор доступен в последних действиях."
+                    if current.kind in {"action", "cleanup"}:
+                        from .triage import result_menu
+
+                        await result_menu(
+                            s,
+                            "job-failed:" + current.id,
+                            message.operation_status
+                            if current.kind == "action" and message and message.operation_status
+                            else failure,
+                        )
+                    else:
+                        await enqueue(s, "job-failed:" + current.id, "notice", "notice", {"text": failure})
+
         finally:
             job_origin.reset(origin_token)
             heartbeat.cancel()

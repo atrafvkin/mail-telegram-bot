@@ -16,6 +16,13 @@ from aiogram.types import (
 )
 
 
+class SentId(int):
+    def __new__(cls, message):
+        value = super().__new__(cls, message.message_id)
+        value.date = message.date
+        return value
+
+
 def authorized(update: dict, owner_user_id: int, owner_chat_id: int) -> bool:
     event = update.get("callback_query") or update.get("message")
     if not event:
@@ -78,7 +85,7 @@ class Telegram:
             link_preview_options=LinkPreviewOptions(is_disabled=True),
             disable_notification=silent,
         )
-        return message.message_id
+        return SentId(message)
 
     async def document(self, path: Path, name: str, reply: int):
         message = await self.paced(
@@ -88,19 +95,20 @@ class Telegram:
             reply_parameters=ReplyParameters(message_id=reply),
             disable_notification=True,
         )
-        return message.message_id
+        return SentId(message)
 
     async def edit(self, message_id, text, rows):
         from aiogram.exceptions import TelegramBadRequest
 
         try:
-            await self.bot.edit_message_text(
+            message = await self.bot.edit_message_text(
                 chat_id=self.chat_id,
                 message_id=message_id,
                 text=text,
                 reply_markup=keyboard(rows),
                 link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
+            return SentId(message) if not isinstance(message, bool) else None
         except TelegramBadRequest as exc:
             if "message is not modified" not in str(exc):
                 raise
@@ -127,18 +135,50 @@ class Telegram:
             {"type": "document", "document": {"type": "document", "media": document.file_id}}
             for document in documents
         )
-        return message.message_id, reusable
+        return SentId(message), reusable
 
     async def edit_rich(self, message_id, blocks, rows):
         from aiogram.exceptions import TelegramBadRequest
 
         try:
-            await self.bot.edit_message_text(
+            message = await self.bot.edit_message_text(
                 chat_id=self.chat_id,
                 message_id=message_id,
                 rich_message=InputRichMessage(blocks=blocks, skip_entity_detection=True),
                 reply_markup=keyboard(rows),
             )
+            return SentId(message) if not isinstance(message, bool) else None
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc):
+                raise
+
+    async def delete(self, message_id):
+        return await self.paced(self.bot.delete_message, chat_id=self.chat_id, message_id=message_id)
+
+    async def markup(self, message_id, rows):
+        from aiogram.exceptions import TelegramBadRequest
+
+        try:
+            message = await self.bot.edit_message_reply_markup(
+                chat_id=self.chat_id, message_id=message_id, reply_markup=keyboard(rows)
+            )
+            return SentId(message) if not isinstance(message, bool) else None
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc):
+                raise
+
+    async def mark_resolved(self, message_id, kind, value):
+        from aiogram.exceptions import TelegramBadRequest
+
+        if kind == "rich":
+            return await self.edit_rich(message_id, [{"type": "paragraph", "text": value}], [])
+        if kind in {"card", "text"}:
+            return await self.edit(message_id, value, [])
+        try:
+            message = await self.bot.edit_message_caption(
+                chat_id=self.chat_id, message_id=message_id, caption=value, reply_markup=keyboard([])
+            )
+            return SentId(message) if not isinstance(message, bool) else None
         except TelegramBadRequest as exc:
             if "message is not modified" not in str(exc):
                 raise

@@ -205,8 +205,9 @@ async def test_all_five_buttons_through_persistent_event_pipeline_review(service
             assert rule.action == command.removeprefix("ALWAYS_")
     async with service.db.sessions() as s:
         message = await s.get(Message, mid)
-        assert phrase in message.operation_status
-        assert "сейчас почта не изменена" in message.operation_status
+        assert "Разобрано в режиме проверки. Почта не изменена" in message.operation_status
+        assert message.triage_state == "closed" and not message.resolved
+        assert service.telegram.deleted == [1]
         actions_before = len((await s.scalars(select(Action))).all())
     await persist_updates(service.db, [event_for(token, 602)], service.config, 777)
     await drain(Runtime(service))
@@ -231,7 +232,7 @@ async def test_actions_and_undo_refresh_rich_preserving_files(service, ordinary,
     await drain(Runtime(service))
     assert set(service.provider.messages["m1"].labels) == set(ordinary.labels)
     assert any(b["type"] == "document" for b in service.telegram.edits[-1][1])
-    assert "отменено" in str(service.telegram.edits[-1][1])
+    assert "разбор отменён" in str(service.telegram.edits[-1][1])
 
 
 async def test_timeout_after_acceptance_is_uncertain_and_not_resent_after_restart(
@@ -309,7 +310,7 @@ async def test_legacy_and_new_callbacks_survive_service_restart_and_reject_non_o
         assert (await s.get(Callback, cb.id)).used
 
 
-async def test_gmail_error_is_visible_and_edit_failure_never_repeats_mail_mutation(
+async def test_gmail_error_is_visible_and_delete_failure_never_repeats_mail_mutation(
     service, ordinary, monkeypatch
 ):
     await live(service.db)
@@ -324,22 +325,22 @@ async def test_gmail_error_is_visible_and_edit_failure_never_repeats_mail_mutati
     monkeypatch.setattr(service.provider, "state", unavailable)
     await click(service, "ARCHIVE", 900, mid)
     assert not service.provider.mutations
-    assert any("задача не завершена: action" in x.get("text", "") for x in service.telegram.sent)
+    assert any("действие не завершено" in x.get("text", "") for x in service.telegram.sent)
     monkeypatch.setattr(service.provider, "state", original_state)
-    original_edit = service.telegram.edit_rich
+    original_edit = service.telegram.delete
 
     async def broken_edit(*args):
         raise ConnectionError("telegram edit unavailable")
 
-    monkeypatch.setattr(service.telegram, "edit_rich", broken_edit)
+    monkeypatch.setattr(service.telegram, "delete", broken_edit)
     await UI(service).command(job("command", command="retry"))
     await drain(Runtime(service))
     assert len(service.provider.mutations) == 1
     async with service.db.sessions() as s:
         assert await s.scalar(select(Action).where(Action.state == "done"))
-        assert await s.scalar(select(Job).where(Job.kind == "refresh", Job.state == "failed"))
-    monkeypatch.setattr(service.telegram, "edit_rich", original_edit)
+        assert await s.scalar(select(Job).where(Job.kind == "cleanup", Job.state == "failed"))
+    monkeypatch.setattr(service.telegram, "delete", original_edit)
     await UI(service).command(job("command", command="retry"))
     await drain(Runtime(service))
     assert len(service.provider.mutations) == 1
-    assert "в архиве" in str(service.telegram.edits[-1][1])
+    assert service.telegram.deleted == [1]

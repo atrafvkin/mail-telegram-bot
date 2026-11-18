@@ -22,6 +22,7 @@ from .db import (
 )
 from .domain import Attachment, Mail, original_url
 from .presentation import Presenter, source_hash
+from .triage import sent_part
 
 BUTTONS = [
     ("Оставить", "KEEP"),
@@ -53,12 +54,17 @@ class Delivery:
 
         self.presenter = Presenter(db, config)
 
-    async def plan(self, message_id, force=False):
+    async def plan(self, message_id, force=False, generation=None):
         # Decide before disclosure, release row locks while waiting for the model.
         async with self.db.sessions.begin() as s:
             await lock_message(s, message_id)
             message = await s.get(Message, message_id, with_for_update=True)
             settings = (await s.get(Setting, 1)).value
+            if message.triage_state != "open" or (
+                generation is not None and generation != message.generation
+            ):
+                return True
+            generation = message.generation
             if message.started or (message.resolved and not force):
                 return True
             if settings["paused"]:
@@ -87,12 +93,14 @@ class Delivery:
         prepared = await self.presenter.prepare(message_id, mail)
         if prepared is None:
             return False
-        return await self._plan(message_id, force, prepared, source_hash(mail))
+        return await self._plan(message_id, force, prepared, source_hash(mail), generation)
 
-    async def _plan(self, message_id, force, prepared, digest):
+    async def _plan(self, message_id, force, prepared, digest, generation):
         async with self.db.sessions.begin() as s:
             await lock_message(s, message_id)
             message = await s.get(Message, message_id, with_for_update=True)
+            if message.triage_state != "open" or generation != message.generation:
+                return True
             if message.started or (message.resolved and not force):
                 return True
             if not message.content_cipher:
@@ -135,6 +143,7 @@ class Delivery:
                         kind=kind,
                         content_cipher=self.db.encrypt(content),
                         position=i,
+                        generation=message.generation,
                     )
                 )
             message.started = True
@@ -149,7 +158,7 @@ class Delivery:
             )
         return True
 
-    async def part(self, message_id):
+    async def part(self, message_id, generation=None):
         if (await self.db.settings())["paused"]:
             return False
         # A second worker must not send the same pending part during a slow upload.
@@ -162,6 +171,10 @@ class Delivery:
                 return False
             async with self.db.sessions() as s:
                 message = await s.get(Message, message_id)
+                if message.triage_state != "open" or (
+                    generation is not None and generation != message.generation
+                ):
+                    return True
                 rich = message.card_type == "rich"
             return await self._rich_part(message_id) if rich else await self._legacy_part(message_id)
 
@@ -256,6 +269,7 @@ class Delivery:
                             blocked = Part(
                                 id=uid(),
                                 message_id=message_id,
+                                generation=pending.generation,
                                 part_key=key,
                                 kind="oversized",
                                 content_cipher=self.db.encrypt(content["files"][index]),
@@ -274,6 +288,9 @@ class Delivery:
                                     "reply": card_id,
                                 },
                             )
+                    message = await s.get(Message, message_id)
+                    if message.triage_state != "open" or part.generation != message.generation:
+                        return True
                     part.state = "sending"
                 blocks = list(content["blocks"])
                 if omitted:
@@ -296,6 +313,7 @@ class Delivery:
                     if not message.card_id:
                         message.card_id = telegram_id
                     message.card_chat_id = self.config.owner_chat_id
+                    await sent_part(s, message, part, telegram_id, self.config.owner_chat_id)
                 return False
         except (TelegramBadRequest, TelegramRetryAfter):
             # An explicit rejection means no message was created; ordinary retries are safe.
@@ -373,7 +391,8 @@ class Delivery:
         uploading = False
         try:
             if kind in {"card", "text"}:
-                await self.mark_sending(part_id)
+                if not await self.mark_sending(part_id):
+                    return True
                 uploading = True
                 telegram_id = await self.telegram.text(
                     content["text"] + ("\nдоставка: отправляется" if kind == "card" else ""),
@@ -402,7 +421,8 @@ class Delivery:
                             part_id, f"{name}: {path.stat().st_size} байт; превышен лимит telegram"
                         )
                         return False
-                    await self.mark_sending(part_id)
+                    if not await self.mark_sending(part_id):
+                        return True
                     uploading = True
                     telegram_id = await self.telegram.document(path, name, card_id)
         except (TelegramBadRequest, TelegramRetryAfter):
@@ -435,12 +455,18 @@ class Delivery:
             message = await s.get(Message, message_id, with_for_update=True)
             if kind == "card":
                 message.card_id = telegram_id
+                message.card_chat_id = self.config.owner_chat_id
+            await sent_part(s, message, part, telegram_id, self.config.owner_chat_id)
         return False
 
     async def mark_sending(self, part_id):
         async with self.db.sessions.begin() as s:
             part = await s.get(Part, part_id, with_for_update=True)
+            message = await s.get(Message, part.message_id)
+            if message.triage_state != "open" or part.generation != message.generation:
+                return False
             part.state = "sending"
+            return True
 
     async def block(self, part_id, reason):
         async with self.db.sessions.begin() as s:
@@ -466,7 +492,7 @@ class Delivery:
         async with self.db.sessions.begin() as s:
             await lock_message(s, message_id)
             message = await s.get(Message, message_id)
-            if not message.card_id:
+            if not message.card_id or message.triage_state != "open":
                 return
             if message.card_chat_id not in {None, self.config.owner_chat_id}:
                 raise ValueError("карточка принадлежит другому чату")

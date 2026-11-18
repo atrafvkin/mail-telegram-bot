@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select, update
@@ -7,10 +8,12 @@ from .db import (
     Action,
     Bulk,
     Callback,
+    CleanupTarget,
     Event,
     Job,
     Message,
     Part,
+    Resolution,
     Run,
     SenderRule,
     Setting,
@@ -43,7 +46,7 @@ class UI:
         return [await self.button(s, "назад", back, payload), await self.button(s, "меню", "menu")]
 
     async def emit(self, s, key, text, rows=None):
-        await enqueue(s, "ui:" + key, "notice", "notice", {"text": text, "rows": rows})
+        await enqueue(s, "ui:" + key, "notice", "menu", {"text": text, "rows": rows})
 
     async def event(self, job):
         async with self.db.sessions.begin() as s:
@@ -70,7 +73,7 @@ class UI:
                     message = await s.get(Message, cb.message_id, with_for_update=True)
                     origin_id = data["callback_query"].get("message", {}).get("message_id")
                     linked_part = await s.scalar(
-                        select(Part.id)
+                        select(Part)
                         .where(
                             Part.message_id == cb.message_id,
                             Part.telegram_id == origin_id,
@@ -87,6 +90,26 @@ class UI:
                         await self.emit(
                             s, job.id, "кнопка не соответствует сохранённой карточке. действие не выполнено."
                         )
+                        return True
+                    timestamp = data["callback_query"].get("message", {}).get("date")
+                    if linked_part and isinstance(timestamp, (int, float)) and timestamp > 0:
+                        linked_part.telegram_date = datetime.fromtimestamp(timestamp, UTC)
+                        linked_part.telegram_chat_id = self.config.owner_chat_id
+                    if message.triage_state != "open":
+                        cb.used = True
+                        rows = [await self.navigation(s, "actions")]
+                        if message.triage_state == "processing":
+                            rows.insert(0, [await self.button(s, "повторить незавершённые задачи", "retry")])
+                        await self.emit(
+                            s,
+                            job.id,
+                            message.operation_status
+                            or "действие выполняется. состояние и отмена доступны в последних действиях.",
+                            rows,
+                        )
+                        return True
+                    if linked_part and linked_part.generation != message.generation:
+                        await self.emit(s, job.id, "это старая версия карточки; новая карточка не изменена.")
                         return True
                     if cb.used:
                         await self.emit(
@@ -156,7 +179,6 @@ class UI:
                     "action",
                     {"message_id": payload["message_id"], "kind": command, "revision": payload["revision"]},
                 )
-                await self.emit(s, job.id, "действие записано в очередь")
             return True
         if command == "check":
             run_id = await self.service.sync.request()
@@ -167,17 +189,24 @@ class UI:
                     "проверка записана в очередь" if run_id else "проверки на паузе; сначала возобновите",
                 )
             return True
+        if command == "undo_triage":
+            return await self.service.triage.undo(job)
         if command == "undo":
-            result = await self.service.actions.undo(payload["action_id"])
+            return await self.service.triage.undo_action(job)
+        if command == "set_rule" and payload.get("message_id") and payload["action"] in {"ARCHIVE", "TRASH"}:
             async with self.db.sessions.begin() as s:
-                await self.emit(s, job.id, result)
-                action = await s.get(Action, payload["action_id"])
-                if action:
-                    message = await s.get(Message, action.message_id, with_for_update=True)
-                    message.operation_status = result
-                    await enqueue(
-                        s, "undo-refresh:" + job.id, "notice", "refresh", {"message_id": action.message_id}
-                    )
+                await enqueue(
+                    s,
+                    "manual-rule:" + job.id,
+                    "actions",
+                    "action",
+                    {
+                        "message_id": payload["message_id"],
+                        "kind": "ALWAYS_" + payload["action"],
+                        "revision": payload.get("revision"),
+                    },
+                    automatic=False,
+                )
             return True
         if command == "set_rule":
             sender, action = payload["sender"], payload["action"]
@@ -327,6 +356,7 @@ class UI:
                 if command == "unresolved":
                     query = query.where(
                         Message.resolved.is_(False),
+                        Message.triage_state == "open",
                         Message.processing.not_in(["excluded", "spam", "already_trash"]),
                     )
                 else:
@@ -360,7 +390,14 @@ class UI:
                 await self.emit(s, job.id, "\n".join(lines) or "писем в этом разделе нет", rows)
             elif command == "view":
                 message = await s.get(Message, payload["message_id"], with_for_update=True)
-                if message.delivery == "uncertain":
+                if message.triage_state != "open":
+                    await self.emit(
+                        s,
+                        job.id,
+                        "письмо разобрано; верните его через отмену в последних действиях.",
+                        [await self.navigation(s, "actions")],
+                    )
+                elif message.delivery == "uncertain":
                     await self.emit(
                         s,
                         job.id,
@@ -380,6 +417,7 @@ class UI:
                         if not part.kind.startswith("retired_"):
                             part.kind = "retired_" + part.kind
                     message.started, message.card_id = False, None
+                    message.generation += 1
                     message.revision += 1
                     await enqueue(
                         s, "view:" + job.id, "delivery", "deliver", {"message_id": message.id, "force": True}
@@ -480,29 +518,122 @@ class UI:
                     await enqueue(s, "bulk-apply:" + bulk.id, "bulk", "bulk_apply", {"bulk_id": bulk.id})
                 await self.emit(s, job.id, "запуск по зафиксированному набору записан в очередь")
             elif command == "actions":
+                settings = (await s.get(Setting, 1)).value
                 offset = int(payload.get("offset", 0))
-                actions = list(
+                resolutions = list(
                     (
                         await s.scalars(
-                            select(Action).order_by(Action.created.desc()).offset(offset).limit(9)
+                            select(Resolution).order_by(Resolution.created.desc()).offset(offset).limit(3)
                         )
                     ).all()
                 )
-                rows, lines = [], []
-                for action in actions[:8]:
-                    lines.append(f"{action.created.isoformat()}: {action.kind.lower()}, {action.state}")
-                    if action.state in {"done", "undoing"}:
+                lines, rows = [], []
+                for resolution in resolutions[:4]:
+                    message = await s.get(Message, resolution.message_id)
+                    targets = (
+                        await s.scalars(
+                            select(CleanupTarget).where(CleanupTarget.resolution_id == resolution.id)
+                        )
+                    ).all()
+                    cleanup_names = {
+                        "deleted": "удалено",
+                        "absent": "уже отсутствовало",
+                        "pending": "ожидает очистки",
+                        "retained_age": "старше 48 часов",
+                        "retained_forbidden": "удаление запрещено",
+                    }
+                    counts = "; ".join(
+                        f"{cleanup_names.get(state, state)}: {sum(t.state == state for t in targets)}"
+                        for state in sorted({t.state for t in targets})
+                    )
+                    mail = {
+                        "review": "предпросмотр, gmail не изменён",
+                        "done": "операция gmail выполнена",
+                    }.get(resolution.mail_state, "почтовая операция не завершена")
+                    if resolution.state == "undone":
+                        mail = (
+                            "локальный разбор отменён, gmail не изменён"
+                            if resolution.mode == "review"
+                            else "почтовая операция отменена"
+                        )
+                    choice = {
+                        "KEEP": "оставить",
+                        "ARCHIVE": "архив",
+                        "TRASH": "удалить",
+                        "ALWAYS_ARCHIVE": "всегда архивировать",
+                        "ALWAYS_TRASH": "всегда удалять",
+                    }.get(resolution.kind, resolution.kind.lower())
+                    state_name = {
+                        "closed": "разобрано",
+                        "processing": "выполняется",
+                        "undone": "отменено",
+                        "undoing": "отмена не завершена",
+                        "stale": "не завершено",
+                    }.get(resolution.state, resolution.state)
+                    subject = (
+                        self.db.decrypt(message.content_cipher).get("subject", "без темы")[:100]
+                        if message.content_cipher
+                        else "письмо " + message.id
+                    )
+                    when = resolution.created.astimezone(ZoneInfo(settings["timezone"])).strftime(
+                        "%d.%m %H:%M"
+                    )
+                    lines.append(
+                        f"{when} · {subject}\n{message.sender[:100]}\n{choice} · {state_name}\n{mail}\n{resolution.result if resolution.state != 'undone' else ''}\nочистка telegram: {counts or 'нет подтверждённых сообщений'}"
+                        + (
+                            "\nчастичная/неподтверждённая доставка: требуется сверка чата"
+                            if message.delivery in {"partial", "uncertain", "sending"}
+                            else ""
+                        )
+                    )
+                    if any(t.state.startswith("retained") for t in targets):
+                        lines.append("старые сообщения telegram можно удалить вручную")
+                    if resolution.state in {"closed", "undoing"}:
                         rows.append(
                             [
                                 await self.button(
-                                    s, f"отменить {action.kind.lower()}", "undo", {"action_id": action.id}
+                                    s,
+                                    "Отменить: " + subject[:55],
+                                    "undo_triage",
+                                    {"resolution_id": resolution.id},
                                 )
                             ]
                         )
-                if len(actions) > 8:
-                    rows.append([await self.button(s, "дальше", "actions", {"offset": offset + 8})])
+                if len(resolutions) > 4:
+                    rows.append([await self.button(s, "дальше", "actions", {"offset": offset + 4})])
+                if offset:
+                    rows.append(
+                        [await self.button(s, "предыдущие", "actions", {"offset": max(0, offset - 4)})]
+                    )
+                # Earlier/background actions retain their original conservative undo.
+                if not offset:
+                    older = (
+                        await s.scalars(
+                            select(Action)
+                            .where(
+                                ~Action.id.in_(
+                                    select(Resolution.action_id).where(Resolution.action_id.is_not(None))
+                                )
+                            )
+                            .order_by(Action.created.desc())
+                            .limit(3)
+                        )
+                    ).all()
+                    for action in older:
+                        lines.append(
+                            f"почтовая история: {action.message_id} · {action.kind.lower()} · {action.state}"
+                        )
+                        if action.state in {"done", "undoing"}:
+                            rows.append(
+                                [
+                                    await self.button(
+                                        s, "отменить " + action.kind.lower(), "undo", {"action_id": action.id}
+                                    )
+                                ]
+                            )
+                rows.append([await self.button(s, "повторить незавершённые задачи", "retry")])
                 rows.append(await self.navigation(s))
-                await self.emit(s, job.id, "\n".join(lines) or "действий пока нет", rows)
+                await self.emit(s, job.id, "\n\n".join(lines) or "действий пока нет", rows)
             elif command in {"unsubscribes", "trust"}:
                 if command == "trust":
                     trust = await s.get(Trust, payload["trust_id"], with_for_update=True)
@@ -517,7 +648,7 @@ class UI:
                         )
                 offset = int(payload.get("offset", 0))
                 trusts = list(
-                    (await s.scalars(select(Trust).order_by(Trust.sender).offset(offset).limit(9))).all()
+                    (await s.scalars(select(Trust).order_by(Trust.sender).offset(offset).limit(5))).all()
                 )
                 lines, rows = [], []
                 for trust in trusts[:8]:
@@ -536,7 +667,7 @@ class UI:
                         ]
                     )
                 if len(trusts) > 8:
-                    rows.append([await self.button(s, "дальше", "unsubscribes", {"offset": offset + 8})])
+                    rows.append([await self.button(s, "дальше", "unsubscribes", {"offset": offset + 4})])
                 rows.append(await self.navigation(s))
                 await self.emit(
                     s, job.id, "\n\n".join(lines) or "рассылок с доступным one-click пока нет", rows
