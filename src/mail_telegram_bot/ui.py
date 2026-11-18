@@ -523,7 +523,7 @@ class UI:
                 resolutions = list(
                     (
                         await s.scalars(
-                            select(Resolution).order_by(Resolution.created.desc()).offset(offset).limit(3)
+                            select(Resolution).order_by(Resolution.created.desc()).offset(offset).limit(5)
                         )
                     ).all()
                 )

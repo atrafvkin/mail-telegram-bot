@@ -401,3 +401,21 @@ async def test_rule_undo_preserves_later_sender_change(service, ordinary, change
         assert rule.enabled == changed
         assert rule.action == ("SHOW" if changed else "ARCHIVE")
     assert not service.provider.mutations
+
+
+async def test_history_pagination_keeps_fourth_and_later_actions_reachable(service, ordinary):
+    for index in range(5):
+        mail = copy.deepcopy(ordinary)
+        mail.provider_id = f"page-{index}"
+        mid = await save_mail(service, mail)
+        await resolve(service, mid)
+    await UI(service).command(job("command", command="actions"))
+    await drain(Runtime(service))
+    rows = service.telegram.sent[-1]["rows"]
+    assert sum(label.startswith("Отменить:") for row in rows for label, _ in row) == 4
+    assert any(label == "дальше" for row in rows for label, _ in row)
+    await UI(service).command(job("command", command="actions", offset=4))
+    await drain(Runtime(service))
+    rows = service.telegram.sent[-1]["rows"]
+    assert sum(label.startswith("Отменить:") for row in rows for label, _ in row) == 1
+    assert any(label == "предыдущие" for row in rows for label, _ in row)
