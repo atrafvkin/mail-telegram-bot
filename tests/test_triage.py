@@ -409,6 +409,7 @@ async def test_history_pagination_keeps_fourth_and_later_actions_reachable(servi
         mail.provider_id = f"page-{index}"
         mid = await save_mail(service, mail)
         await resolve(service, mid)
+    await drain(Runtime(service))
     await UI(service).command(job("command", command="actions"))
     await drain(Runtime(service))
     rows = service.telegram.sent[-1]["rows"]
