@@ -450,3 +450,19 @@ async def test_expired_content_cache_tombstone_never_repays(service, ordinary):
         assert row.content_cipher == "" and row.request_id == "req-test"
     result = await service.delivery.presenter.prepare(message_id, ordinary)
     assert not result["summary_valid"] and len(client.calls) == 1
+
+
+async def test_health_identifies_active_deployment_without_disclosing_key(service, monkeypatch):
+    from pydantic import SecretStr
+
+    from mail_telegram_bot.runtime import Runtime
+
+    service.config.openai_api_key = SecretStr("must-not-appear-in-health")
+    monkeypatch.setenv("RAILWAY_DEPLOYMENT_ID", "new-deployment")
+    runtime = Runtime(service)
+    runtime.active = True
+    health = (await runtime.health(None)).text
+    value = json.loads(health)
+    assert value["deployment_id"] == "new-deployment" and value["openai_key_configured"]
+    assert value["process_started"] == runtime.started.isoformat()
+    assert "must-not-appear-in-health" not in health
