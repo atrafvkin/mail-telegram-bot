@@ -108,7 +108,7 @@ class Gmail:
                 chunks.extend(chunk)
                 if len(chunks) > MAX_JSON:
                     raise ProviderError(413, "слишком большой mime-ответ: повторите загрузку после проверки")
-            return json.loads(chunks)
+            return json.loads(chunks) if chunks else {}
 
     async def profile(self):
         return await self.request("GET", "/profile")
@@ -124,6 +124,46 @@ class Gmail:
         if page_token:
             params["pageToken"] = page_token
         return await self.request("GET", "/history", params=params)
+
+    async def inbox_page(self, page_token=None):
+        params = {"labelIds": "INBOX", "maxResults": "500"}
+        if page_token:
+            params["pageToken"] = page_token
+        return await self.request("GET", "/messages", params=params)
+
+    async def all_history(self, cursor, page_token=None):
+        params = {"startHistoryId": cursor, "maxResults": "500"}
+        if page_token:
+            params["pageToken"] = page_token
+        return await self.request("GET", "/history", params=params)
+
+    async def metadata(self, message_id):
+        data = await self.request(
+            "GET",
+            f"/messages/{message_id}",
+            params={
+                "format": "minimal",
+                "fields": "id,labelIds,historyId,internalDate",
+            },
+        )
+        return {
+            "labels": sorted(data.get("labelIds", [])),
+            "history_id": str(data["historyId"]),
+            "received_ms": int(data["internalDate"]),
+        }
+
+    async def batch_modify(self, ids, add, remove):
+        if not ids or len(ids) > 1000 or len(ids) != len(set(ids)):
+            raise ValueError("пакет gmail должен содержать от 1 до 1000 уникальных message id")
+        await self.request(
+            "POST",
+            "/messages/batchModify",
+            body={
+                "ids": list(ids),
+                "addLabelIds": list(add),
+                "removeLabelIds": list(remove),
+            },
+        )
 
     async def get(self, message_id):
         try:

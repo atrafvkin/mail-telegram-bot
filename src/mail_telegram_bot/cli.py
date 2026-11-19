@@ -150,6 +150,10 @@ def main():
     action_test.add_argument("message_id")
     action_test.add_argument("--marker", required=True, help="uuid в теме служебного письма самому себе")
     commands.add_parser("keygen")
+    archive = commands.add_parser("inbox-archive")
+    archive.add_argument("action", choices=["prepare", "apply", "status", "undo"])
+    archive.add_argument("--account", required=True)
+    archive.add_argument("--operation")
     validate = commands.add_parser("validate-rules")
     validate.add_argument("--rules", type=Path, default=Path("config/rules.yaml"))
     dry = commands.add_parser("dry-run")
@@ -184,7 +188,11 @@ def main():
             asyncio.run(identify())
             return
         config = Config()
-        if args.command in {"verify-owner", "review-one", "test-actions"}:
+        if args.command == "inbox-archive":
+            from .inbox_archive import command
+
+            asyncio.run(command(config, args))
+        elif args.command in {"verify-owner", "review-one", "test-actions"}:
             asyncio.run(verify(config, args))
         else:
             asyncio.run(oauth(config) if args.command == "oauth" else serve(config))

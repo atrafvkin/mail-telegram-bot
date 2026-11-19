@@ -136,6 +136,9 @@ class Runtime:
                 "undo_triage": service.triage.undo,
                 "repair_keyboard": service.repair_keyboard,
                 "display_repair": self.display_repair.repair,
+                "check_report": service.reports.send,
+                "report_cleanup": service.reports.cleanup,
+                "report_observe": service.reports.observe,
             },
         )
         self.started = now()
@@ -258,15 +261,8 @@ class Runtime:
                     if not messages and not errors
                     else "результат проверки\n" + "\n".join(f"{k}: {v}" for k, v in counts.items())
                 )
-                await enqueue(
-                    s,
-                    "summary:" + run.id + ":" + uid(),
-                    "notice",
-                    "notice",
-                    {"text": text_value},
-                    run.id,
-                    automatic=run.automatic,
-                )
+                await self.service.reports.prepare(s, run, text_value)
+                run.errors = errors
                 run.state = "complete" if not errors else "errors"
                 if not errors:
                     settings = await s.get(Setting, 1, with_for_update=True)
@@ -402,6 +398,7 @@ class Runtime:
                         await leader.execute(text("select 1"))
 
                 await self.service.triage.migrate_history()
+                await self.service.reports.recover()
                 await self.display_repair.schedule()
                 async with asyncio.TaskGroup() as group:
                     group.create_task(self.poll(bot_id))

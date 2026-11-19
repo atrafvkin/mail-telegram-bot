@@ -39,5 +39,16 @@ def envelope(update):
             "message": message_envelope(field(callback, "message")),
         }
     elif field(update, "message"):
-        result["message"] = message_envelope(field(update, "message"), include_text=True)
+        message = field(update, "message")
+        result["message"] = message_envelope(message, include_text=True)
+        reply = field(message, "reply_to_message")
+        reply_text = field(reply, "text", "") or ""
+        command = result["message"]["text"].split(maxsplit=1)[0] if result["message"]["text"] else ""
+        if (
+            command.split("@")[0] in {"/check", "/report"}
+            and len(reply_text) <= 2048
+            and (reply_text == "новых писем нет" or reply_text.startswith("результат проверки\n"))
+        ):
+            # Only the bounded service report, never a mail/reply tree or attachments.
+            result["message"]["report_reply"] = message_envelope(reply, include_text=True)
     return result

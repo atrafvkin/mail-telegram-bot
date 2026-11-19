@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
@@ -62,6 +63,61 @@ class Run(Base):
     automatic: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     notified: Mapped[bool] = mapped_column(Boolean, default=False)
     errors: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class CheckReport(Base):
+    __tablename__ = "check_reports"
+    __table_args__ = (
+        UniqueConstraint("account_id", "chat_id", "run_id"),
+        UniqueConstraint("chat_id", "telegram_id"),
+        Index("report_current", "account_id", "chat_id", unique=True, postgresql_where=text("is_current")),
+    )
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), default=1)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
+    run_created: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    body: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String, default="prepared")
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_current: Mapped[bool] = mapped_column(Boolean, default=False)
+    delete_state: Mapped[str] = mapped_column(String, default="none")
+    delete_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    problem: Mapped[str | None] = mapped_column(Text)
+    proof: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class InboxArchive(Base):
+    __tablename__ = "inbox_archives"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), default=1)
+    boundary: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    start_history: Mapped[str] = mapped_column(String)
+    state: Mapped[str] = mapped_column(String, default="scanning")
+    scan: Mapped[dict] = mapped_column(JSONB, default=dict)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    manifest_hash: Mapped[str | None] = mapped_column(String)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    result: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class InboxArchiveItem(Base):
+    __tablename__ = "inbox_archive_items"
+    __table_args__ = (UniqueConstraint("archive_id", "provider_id"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    archive_id: Mapped[str] = mapped_column(ForeignKey("inbox_archives.id"), index=True)
+    provider_id: Mapped[str] = mapped_column(String)
+    before: Mapped[dict] = mapped_column(JSONB, default=dict)
+    after: Mapped[dict] = mapped_column(JSONB, default=dict)
+    state: Mapped[str] = mapped_column(String, default="candidate")
+    selected: Mapped[bool] = mapped_column(Boolean, default=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    batch_id: Mapped[str | None] = mapped_column(String)
+    acknowledged: Mapped[bool] = mapped_column(Boolean, default=False)
+    problem: Mapped[str | None] = mapped_column(String)
+    undo_state: Mapped[str] = mapped_column(String, default="none")
+    undo_after: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
 class Message(Base):
@@ -344,8 +400,20 @@ async def enqueue(s, key, lane, kind, payload=None, run_id=None, *, automatic=No
 
 
 async def lock_message(s, message_id: str):
+    identity = (
+        await s.execute(select(Message.account_id, Message.provider_id).where(Message.id == message_id))
+    ).first()
+    if identity:
+        await lock_provider(s, identity.account_id, identity.provider_id)
     await s.execute(
         text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": "message:" + message_id}
+    )
+
+
+async def lock_provider(connection, account_id, provider_id):
+    await connection.execute(
+        text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"gmail-message:{account_id}:{provider_id}"},
     )
 
 

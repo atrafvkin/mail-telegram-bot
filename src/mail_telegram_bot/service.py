@@ -28,6 +28,7 @@ from .db import (
 from .delivery import Delivery
 from .domain import Mail
 from .provider import ProviderError
+from .reports import Reports
 from .sync import Synchronizer
 from .telegram import chunks
 from .triage import Triage
@@ -47,6 +48,7 @@ class Service:
         self.sync = Synchronizer(db, provider)
         self.delivery = Delivery(db, provider, telegram, engine, config)
         self.triage = Triage(self)
+        self.reports = Reports(self)
 
     async def fetch(self, job):
         async with self.db.sessions() as s:
@@ -54,9 +56,9 @@ class Service:
             provider_id = message.provider_id
             account = await s.get(Account, 1)
             start = account.start_ms
-        mail = await self.provider.get(provider_id)
         async with self.db.sessions.begin() as s:
             await lock_message(s, message.id)
+            mail = await self.provider.get(provider_id)
             message = await s.get(Message, message.id, with_for_update=True)
             first_fetch = message.processing == "pending"
             message.sender, message.received_ms = mail.sender, mail.received_ms
@@ -369,6 +371,8 @@ class Service:
         return True
 
     async def notice(self, job):
+        if job.key.startswith("summary:") and job.run_id:
+            return await self.reports.send(job)
         parts = chunks(job.payload["text"], self.config.telegram_text_limit)
         index = job.payload.get("notice_index", 0)
         if index >= len(parts):

@@ -161,6 +161,16 @@ class UI:
                 command = pieces[0].removeprefix("/").split("@")[0].lower() if pieces else "menu"
                 command = {"start": "menu", "help": "menu", "проверить сейчас": "check"}.get(command, command)
                 payload = {"argument": pieces[1] if len(pieces) > 1 else ""}
+                if data["message"].get("report_reply"):
+                    await enqueue(
+                        s,
+                        "report-observe:" + str(event.id),
+                        "notice",
+                        "report_observe",
+                        {"event_id": event.id},
+                    )
+                    if command == "report":
+                        return True
                 if command not in {
                     "menu",
                     "check",
