@@ -138,6 +138,8 @@ class Delivery:
             if settings["paused"] or source_hash(mail) != digest:
                 return False
             record_decision(s, message, decision)
+            if settings["mode"] == "review":
+                message.processing = "review"
             if not force and not decision.deliver and settings["mode"] == "live":
                 if settings["paused"]:
                     return False

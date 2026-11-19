@@ -70,6 +70,11 @@ async def test_rule_real_event_shape_next_incoming_restart_and_opposite(service,
     replacement_mid = await save_mail(restarted, replacement)
     await restarted.delivery.plan(replacement_mid, force=True)
     await drain(Runtime(restarted))
+    if mode == "review":
+        assert any(
+            "сохранённое правило точного отправителя" in rich_plain(blocks)
+            for _, blocks, _ in service.telegram.edits
+        )
     opposite = "TRASH" if action == "ARCHIVE" else "ARCHIVE"
     await click(restarted, "ALWAYS_" + opposite, 3003, replacement_mid)
     await click(restarted, "set_rule", 3004, replacement_mid)
