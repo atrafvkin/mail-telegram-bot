@@ -307,6 +307,7 @@ class InboxArchiver:
                     meta = current[item.provider_id]
                     if meta.get("missing"):
                         item.state, item.problem = "error", "письмо недоступно"
+                        item.after = meta
                     elif "INBOX" not in meta["labels"]:
                         if item.state == "applying":
                             item.state = "archived" if item.acknowledged else "reconciled"
@@ -371,23 +372,19 @@ class InboxArchiver:
             "counts": dict(counts),
         }
         if verify:
-            checked = await self.metadata([i.provider_id for i in items])
-            result["selected_still_inbox"] = sum(
-                "INBOX" in value.get("labels", []) for value in checked.values()
-            )
-            result["selected_unavailable"] = sum(bool(value.get("missing")) for value in checked.values())
-            result["archived_verified_outside"] = sum(
-                i.state in {"archived", "reconciled"}
-                and not checked[i.provider_id].get("missing")
-                and "INBOX" not in checked[i.provider_id]["labels"]
-                for i in items
-            )
+            # Every changed message already has an independently read after-state.
+            # A complete INBOX enumeration proves membership for the whole manifest
+            # without spending another metadata GET for every archived message.
+            # Replay changes during pagination so an external re-add is not missed.
+            head = str((await self.provider.profile())["historyId"])
             result["other_labels_preserved"] = sum(
                 i.state == "archived"
-                and not checked[i.provider_id].get("missing")
-                and set(checked[i.provider_id]["labels"]) - {"INBOX"} == set(i.before["labels"]) - {"INBOX"}
+                and "labels" in i.after
+                and set(i.after["labels"]) - {"INBOX"} == set(i.before["labels"]) - {"INBOX"}
                 for i in items
             )
+            result["labels_checked"] = "per_message_after_mutation"
+            result["selected_unavailable_at_apply"] = sum(bool(i.after.get("missing")) for i in items)
             inbox, token = set(), None
             while True:
                 page = await self.read(self.provider.inbox_page, token)
@@ -395,6 +392,32 @@ class InboxArchiver:
                 token = page.get("nextPageToken")
                 if not token:
                     break
+            token = None
+            while True:
+                page = await self.read(self.provider.all_history, head, token)
+                for event in page.get("history", []):
+                    for value in event.get("messagesAdded", []):
+                        if "INBOX" in value["message"].get("labelIds", []):
+                            inbox.add(value["message"]["id"])
+                    for value in event.get("labelsAdded", []):
+                        if "INBOX" in value.get("labelIds", []):
+                            inbox.add(value["message"]["id"])
+                    for value in event.get("labelsRemoved", []):
+                        if "INBOX" in value.get("labelIds", []):
+                            inbox.discard(value["message"]["id"])
+                    for value in event.get("messagesDeleted", []):
+                        inbox.discard(value["message"]["id"])
+                token = page.get("nextPageToken")
+                if not token:
+                    result["verified_history"] = str(page["historyId"])
+                    break
+            result["selected_still_inbox"] = len({i.provider_id for i in items} & inbox)
+            result["archived_verified_outside"] = sum(
+                i.state in {"archived", "reconciled"}
+                and i.provider_id not in inbox
+                and "INBOX" not in i.after.get("labels", ["INBOX"])
+                for i in items
+            )
             remaining = await self.metadata(sorted(inbox))
             result["inbox_remaining"] = len(inbox)
             boundary_ms = int(operation.boundary.timestamp() * 1000)

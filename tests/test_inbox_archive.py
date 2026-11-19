@@ -288,3 +288,30 @@ async def test_snapshot_resume_keeps_completed_portions_and_original_boundary(se
     plan = await admin.prepare(ACCOUNT, operation.id)
     assert plan["selected"] == 205 and plan["boundary"] == boundary.isoformat()
     assert not provider.batch_calls
+
+
+async def test_final_inbox_verification_replays_external_change_during_pagination(
+    service, ordinary, monkeypatch
+):
+    admin, provider = setup(service, ordinary, 2)
+    plan = await admin.prepare(ACCOUNT)
+    await admin.apply(ACCOUNT, plan["operation_id"])
+    original = provider.inbox_page
+    called = False
+
+    async def changing_page(token=None):
+        nonlocal called
+        page = await original(token)
+        if not called:
+            called = True
+            await provider.modify("0", ["INBOX"], [])
+            provider.history_pages[None] = {
+                "historyId": "110",
+                "history": [{"id": "110", "labelsAdded": [{"message": {"id": "0"}, "labelIds": ["INBOX"]}]}],
+            }
+        return page
+
+    monkeypatch.setattr(provider, "inbox_page", changing_page)
+    result = await admin.status(plan["operation_id"])
+    assert result["selected_still_inbox"] == result["inbox_remaining"] == 1
+    assert result["archived_verified_outside"] == 1 and len(provider.batch_calls) == 1
