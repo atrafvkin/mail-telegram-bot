@@ -61,7 +61,9 @@ def setup(service, ordinary, count=5):
         provider.add(mail)
     service.provider = provider
     service.actions.provider = provider
-    return InboxArchiver(service.db, provider), provider
+    admin = InboxArchiver(service.db, provider)
+    admin.read_interval = 0
+    return admin, provider
 
 
 async def test_freeze_all_pages_and_only_inbox_preserve_cards_and_new_mail(service, ordinary):
@@ -229,3 +231,30 @@ async def test_archive_batches_and_label_changes_do_not_create_deliveries(servic
     async with service.db.sessions() as s:
         assert not list(await s.scalars(select(Message)))
         assert (await s.get(Setting, 1)).value["mode"] == "review"
+
+
+async def test_transient_read_quota_retries_without_writes(service, ordinary, monkeypatch):
+    from mail_telegram_bot.provider import ProviderError
+
+    admin, provider = setup(service, ordinary, 1)
+    calls, delays = [], []
+
+    async def reading(mid):
+        calls.append(mid)
+        if len(calls) == 1:
+            raise ProviderError(403, "userRateLimitExceeded")
+        return await provider.metadata(mid)
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr("mail_telegram_bot.inbox_archive.asyncio.sleep", sleep)
+    assert (await admin.read(reading, "0"))["labels"]
+    assert calls == ["0", "0"] and delays == [1] and not provider.batch_calls
+
+    async def permanent(mid):
+        raise ProviderError(403, "dailyLimitExceeded")
+
+    with pytest.raises(ProviderError):
+        await admin.read(permanent, "0")
+    assert delays == [1]

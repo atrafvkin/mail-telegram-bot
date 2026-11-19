@@ -28,6 +28,28 @@ def state_of(metadata):
 class InboxArchiver:
     def __init__(self, db, provider):
         self.db, self.provider = db, provider
+        self.read_gate = asyncio.Lock()
+        self.next_read = 0.0
+        self.read_interval = 0.12
+
+    async def read(self, method, *args):
+        for attempt in range(5):
+            # Keep large snapshots from bursting the Gmail per-user quota.
+            async with self.read_gate:
+                clock = asyncio.get_running_loop().time()
+                delay = max(0, self.next_read - clock)
+                self.next_read = max(clock, self.next_read) + self.read_interval
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                return await method(*args)
+            except ProviderError as exc:
+                transient = exc.status in {429, 500, 502, 503, 504} or (
+                    exc.status == 403 and exc.code in {"userRateLimitExceeded", "rateLimitExceeded"}
+                )
+                if not transient or attempt == 4:
+                    raise
+                await asyncio.sleep(2**attempt)
 
     async def identity(self, expected):
         profile = await self.provider.profile()
@@ -41,12 +63,12 @@ class InboxArchiver:
         await connection.execute(text("select pg_advisory_xact_lock(hashtextextended('inbox-archive:1',0))"))
 
     async def metadata(self, ids):
-        semaphore = asyncio.Semaphore(6)
+        semaphore = asyncio.Semaphore(3)
 
         async def one(mid):
             async with semaphore:
                 try:
-                    return mid, await self.provider.metadata(mid)
+                    return mid, await self.read(self.provider.metadata, mid)
                 except ProviderError as exc:
                     if exc.status == 404:
                         return mid, {"missing": True}
@@ -93,7 +115,7 @@ class InboxArchiver:
                 if scan["phase"] != "listing":
                     break
                 try:
-                    page = await self.provider.inbox_page(scan.get("token"))
+                    page = await self.read(self.provider.inbox_page, scan.get("token"))
                 except ProviderError as exc:
                     if exc.status != 400 or not scan.get("token"):
                         raise
@@ -116,7 +138,7 @@ class InboxArchiver:
                     operation.scan = scan
             # All label events, not the normal synchronizer's messageAdded-only cursor.
             while scan["phase"] == "history":
-                page = await self.provider.all_history(operation.start_history, scan.get("token"))
+                page = await self.read(self.provider.all_history, operation.start_history, scan.get("token"))
                 changes = dict(scan.get("changes", {}))
                 for event in page.get("history", []):
                     for key in ("messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"):
@@ -340,7 +362,7 @@ class InboxArchiver:
             )
             inbox, token = set(), None
             while True:
-                page = await self.provider.inbox_page(token)
+                page = await self.read(self.provider.inbox_page, token)
                 inbox.update(item["id"] for item in page.get("messages", []))
                 token = page.get("nextPageToken")
                 if not token:

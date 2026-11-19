@@ -99,7 +99,22 @@ class Gmail:
                 if response.status == 401:
                     self.credentials = None
                     raise AccessLost(401, "gmail потерял доступ")
-                raise ProviderError(response.status, "gmail request failed")
+                code = "gmail_request_failed"
+                try:
+                    error = json.loads(await response.content.read(65536)).get("error", {})
+                    reasons = {item.get("reason") for item in error.get("errors", [])}
+                    for reason in (
+                        "userRateLimitExceeded",
+                        "rateLimitExceeded",
+                        "dailyLimitExceeded",
+                        "quotaExceeded",
+                    ):
+                        if reason in reasons:
+                            code = reason
+                            break
+                except (ValueError, TypeError, AttributeError):
+                    pass
+                raise ProviderError(response.status, code)
             if target is not None:
                 await stream_base64_json(response.content.iter_chunked(65536), field, target)
                 return None
