@@ -417,6 +417,17 @@ async def lock_provider(connection, account_id, provider_id):
     )
 
 
+async def lock_providers(connection, account_id, provider_ids):
+    keys = sorted({f"gmail-message:{account_id}:{mid}" for mid in provider_ids})
+    await connection.execute(
+        text(
+            "select pg_advisory_xact_lock(hashtextextended(key,0)) from "
+            "(select unnest(cast(:keys as text[])) as key order by key) ordered_keys"
+        ),
+        {"keys": keys},
+    )
+
+
 def record_decision(s, message, decision):
     value = decision.to_dict()
     if value != message.decision:

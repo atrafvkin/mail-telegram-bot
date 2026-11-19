@@ -10,10 +10,10 @@ import hashlib
 import json
 from collections import Counter
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
-from .db import Account, InboxArchive, InboxArchiveItem, Message, lock_provider, now, uid
+from .db import Account, InboxArchive, InboxArchiveItem, Message, lock_provider, lock_providers, now, uid
 from .provider import ProviderError
 
 
@@ -211,14 +211,14 @@ class InboxArchiver:
             operation = await s.get(InboxArchive, operation_id, with_for_update=True)
             if operation.frozen_at:
                 raise ValueError("состав операции уже зафиксирован")
-            for mid, meta in metadata.items():
+            if metadata:
                 await s.execute(
                     insert(InboxArchiveItem)
                     .values(
-                        id=uid(),
-                        archive_id=operation_id,
-                        provider_id=mid,
-                        before=meta,
+                        [
+                            {"id": uid(), "archive_id": operation_id, "provider_id": mid, "before": meta}
+                            for mid, meta in metadata.items()
+                        ]
                     )
                     .on_conflict_do_nothing(index_elements=["archive_id", "provider_id"])
                 )
@@ -260,11 +260,34 @@ class InboxArchiver:
                 (await s.get(InboxArchive, operation_id)).state = "complete"
         return await self.status(operation_id)
 
-    async def update_message(self, s, item, current):
-        message = await s.scalar(
-            select(Message)
-            .where(Message.account_id == 1, Message.provider_id == item.provider_id)
-            .with_for_update()
+    async def load_batch(self, s, items):
+        rows = list(
+            await s.scalars(
+                select(InboxArchiveItem)
+                .where(InboxArchiveItem.id.in_([item.id for item in items]))
+                .order_by(InboxArchiveItem.provider_id)
+                .with_for_update()
+            )
+        )
+        messages = {
+            m.provider_id: m
+            for m in await s.scalars(
+                select(Message)
+                .where(Message.account_id == 1, Message.provider_id.in_([item.provider_id for item in items]))
+                .with_for_update()
+            )
+        }
+        return rows, messages
+
+    async def update_message(self, s, item, current, messages=None):
+        message = (
+            messages.get(item.provider_id)
+            if messages is not None
+            else await s.scalar(
+                select(Message)
+                .where(Message.account_id == 1, Message.provider_id == item.provider_id)
+                .with_for_update()
+            )
         )
         if message:
             # No triage/delivery/revision/generation changes and no card refresh or GPT work.
@@ -272,13 +295,12 @@ class InboxArchiver:
 
     async def batch(self, items):
         async with self.db.engine.begin() as locks:
-            for item in sorted(items, key=lambda item: item.provider_id):
-                await lock_provider(locks, 1, item.provider_id)
+            await lock_providers(locks, 1, [item.provider_id for item in items])
             current = await self.metadata([i.provider_id for i in items])
             ready = []
             async with self.db.sessions.begin() as s:
-                for original in items:
-                    item = await s.get(InboxArchiveItem, original.id, with_for_update=True)
+                locked, messages = await self.load_batch(s, items)
+                for item in locked:
                     meta = current[item.provider_id]
                     if meta.get("missing"):
                         item.state, item.problem = "error", "письмо недоступно"
@@ -288,10 +310,10 @@ class InboxArchiver:
                             item.after = meta
                         else:
                             item.state = "already_outside"
-                        await self.update_message(s, item, meta)
+                        await self.update_message(s, item, meta, messages)
                     elif meta != item.before or set(meta["labels"]) & {"TRASH", "SPAM"}:
                         item.state, item.after = "skipped_later", meta
-                        await self.update_message(s, item, meta)
+                        await self.update_message(s, item, meta, messages)
                     elif item.attempts >= 3:
                         item.state, item.problem = "error", "лимит повторов; требуется проверка"
                     else:
@@ -311,23 +333,26 @@ class InboxArchiver:
                 failure = type(exc).__name__
             if failure is None:
                 async with self.db.sessions.begin() as s:
-                    for item in ready:
-                        (await s.get(InboxArchiveItem, item.id)).acknowledged = True
+                    await s.execute(
+                        update(InboxArchiveItem)
+                        .where(InboxArchiveItem.id.in_([item.id for item in ready]))
+                        .values(acknowledged=True)
+                    )
             # A timeout is never followed by another write before a state read.
             after = await self.metadata(ids)
             async with self.db.sessions.begin() as s:
-                for original in ready:
-                    item = await s.get(InboxArchiveItem, original.id, with_for_update=True)
+                locked, messages = await self.load_batch(s, ready)
+                for item in locked:
                     meta = after[item.provider_id]
                     item.after, item.problem = meta, failure
                     if meta.get("missing"):
                         item.state = "error"
                     elif "INBOX" not in meta["labels"]:
                         item.state = "archived" if item.acknowledged else "reconciled"
-                        await self.update_message(s, item, meta)
+                        await self.update_message(s, item, meta, messages)
                     elif meta != item.before:
                         item.state = "skipped_later"
-                        await self.update_message(s, item, meta)
+                        await self.update_message(s, item, meta, messages)
                     else:
                         item.state, item.problem = "error", failure or "api не подтвердил удаление inbox"
 
