@@ -6,9 +6,9 @@ from dataclasses import replace
 from textwrap import dedent
 from urllib.parse import urlsplit
 
-from bs4 import BeautifulSoup, Comment, NavigableString
+from bs4 import BeautifulSoup, Comment, Doctype, NavigableString
 
-DISPLAY_VERSION = 1
+DISPLAY_VERSION = 2
 # These are removed only from blank lines or long, isolated padding runs.
 # ZWNJ/ZWJ inside words and emoji remain untouched.
 FILLERS = "\u200b\u200c\u200d\u2060\ufeff\u2800"
@@ -60,12 +60,12 @@ def normalize_text(value, protected=()):
     return value
 
 
-def html_display(html):
+def html_display(html, links=None):
     """Extract readable flow, scoped verbatim fragments and table cells with a real parser."""
     soup = BeautifulSoup(html, "html.parser")
     for node in soup(["script", "style", "head", "template"]):
         node.decompose()
-    for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
+    for comment in soup.find_all(string=lambda s: isinstance(s, (Comment, Doctype))):
         comment.extract()
     protected, placeholders = [], {}
 
@@ -165,6 +165,8 @@ def html_display(html):
                 scheme = ""
             if scheme in {"https", "http", "mailto", "tel"}:
                 label = value.strip()
+                if links is not None and label and label != href:
+                    links.append({"label": label, "url": href})
                 return label if label == href else f"{label} ({href})" if label else href
         if node.name in {
             "div",
@@ -210,8 +212,21 @@ def rich_plain(value):
     return rich_plain(value.get("text", ""))
 
 
-def link_text(value):
+def link_text(value, links=()):
     """Rebuild rich entities from normalized text, without carrying stale numeric offsets."""
+    if links:
+        known = {f"{link['label']} ({link['url']})": link for link in links}
+        result = []
+        for part in re.split(
+            "(" + "|".join(re.escape(x) for x in sorted(known, key=len, reverse=True)) + ")", value
+        ):
+            if part in known:
+                link = known[part]
+                result.append({"type": "url", "url": link["url"], "text": link["label"]})
+            elif part:
+                parsed = link_text(part)
+                result.extend(parsed if isinstance(parsed, list) else [parsed])
+        return result
     result, end = [], 0
     for match in re.finditer(r"https?://[^\s<>]+", value):
         url = match[0].rstrip(".,;!]")
@@ -224,11 +239,11 @@ def link_text(value):
     return [x for x in [*result, value[end:]] if x != ""]
 
 
-def rich_body(value, protected=()):
+def rich_body(value, protected=(), links=()):
     value = normalize_text(value, protected)
     fragments = sorted({x for x in protected if x}, key=len, reverse=True)
     if not fragments:
-        return [{"type": "paragraph", "text": link_text(value)}] if value else []
+        return [{"type": "paragraph", "text": link_text(value, links)}] if value else []
     result, inline = [], []
     for part in re.split("(" + "|".join(re.escape(x) for x in fragments) + ")", value):
         if part in fragments and "\n" in part:
@@ -239,7 +254,8 @@ def rich_body(value, protected=()):
         elif part in fragments:
             inline.append({"type": "code", "text": part})
         elif part:
-            inline.extend(link_text(part) if isinstance(link_text(part), list) else [part])
+            parsed = link_text(part, links)
+            inline.extend(parsed if isinstance(parsed, list) else [parsed])
     if inline and rich_plain(inline).strip():
         result.append({"type": "paragraph", "text": inline})
     return result

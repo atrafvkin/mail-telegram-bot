@@ -137,7 +137,7 @@ def parse_gmail(data: dict) -> Mail:
             for el in soup(["script", "style", "head"]):
                 el.decompose()
             text = soup.get_text("\n")
-            display, protected = html_display(html)
+            display, protected = html_display(html, mail.display_links)
             displays.append(display)
             mail.display_protected.extend(protected)
         else:

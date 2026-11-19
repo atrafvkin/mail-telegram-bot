@@ -5,7 +5,7 @@ MIME-Version: 1.0
 Content-Type: text/html; charset=utf-8
 Content-Transfer-Encoding: 8bit
 
-<html><head><style>.spacer {height:999px}</style><script>discard()</script></head><body>
+<!doctype html><html><head><style>.spacer {height:999px}</style><script>discard()</script></head><body>
 <table role="presentation"><tbody><tr><td style="font-size:0">
 <table><tr style="display:none"><td>Можно выбрать другой вариант</td></tr>
 <tr style="display:none;max-height:0;overflow:hidden"><td>&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</td></tr>

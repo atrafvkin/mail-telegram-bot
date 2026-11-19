@@ -56,9 +56,9 @@ class DisplayRepair:
             )
             for part in parts:
                 content = self.db.decrypt(part.content_cipher)
-                if (
-                    excessive(block_text(content))
-                    and content.get("display_repair", {}).get("state") != "done"
+                marker = content.get("display_repair", {})
+                if (excessive(block_text(content)) or marker) and (
+                    marker.get("state") != "done" or marker.get("version") != DISPLAY_VERSION
                 ):
                     await enqueue(
                         s,
@@ -93,10 +93,11 @@ class DisplayRepair:
                 ):
                     return True
                 content = self.db.decrypt(part.content_cipher)
-                if content.get("display_repair", {}).get("state") == "done":
+                marker = content.get("display_repair", {})
+                if marker.get("state") == "done" and marker.get("version") == DISPLAY_VERSION:
                     return True
                 before = block_text(content)
-                if not excessive(before) and content.get("display_repair", {}).get("state") != "prepared":
+                if not excessive(before) and not marker:
                     return True
                 mail = (
                     Mail.from_dict(self.db.decrypt(message.content_cipher))
@@ -116,11 +117,16 @@ class DisplayRepair:
                     if mail
                     else None
                 )
-            if mail and mail.html_present and mail.display_text is None:
+            if (
+                mail
+                and mail.html_present
+                and (mail.display_text is None or marker.get("version", 0) < DISPLAY_VERSION)
+            ):
                 # The stored source is authoritative. Refresh only its display rendition.
                 source = await self.service.provider.get(message.provider_id)
                 if source.text == mail.text and source.sender == mail.sender:
                     mail.display_text, mail.display_protected = source.display_text, source.display_protected
+                    mail.display_links = source.display_links
             if part.kind == "rich":
                 blocks = content.get("rendered")
                 if blocks is None:
@@ -142,7 +148,9 @@ class DisplayRepair:
                     if heading is not None and end is not None and part.position == 0:
                         body = body_text(mail, prepared)
                         if len(body.encode()) < TEXT_BUDGET - 6000:
-                            blocks[heading + 1 : end] = rich_body(body, mail.display_protected) or [
+                            blocks[heading + 1 : end] = rich_body(
+                                body, mail.display_protected, mail.display_links
+                            ) or [
                                 {"type": "paragraph", "text": "[текст отсутствует; см. вложения и оригинал]"}
                             ]
                 content["rendered"] = normalize_blocks(blocks)

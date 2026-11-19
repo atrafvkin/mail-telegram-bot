@@ -80,7 +80,7 @@ def definitions(mail: Mail, message_id, rows, mode, prepared=None):
             paragraph(bold("Текст письма")),
         ]
         blocks.extend(
-            rich_body(body, mail.display_protected)
+            rich_body(body, mail.display_protected, mail.display_links)
             if index == 0
             else [paragraph("продолжение файлов того же письма")]
         )

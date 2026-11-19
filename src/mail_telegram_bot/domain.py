@@ -56,6 +56,7 @@ class Mail:
     date_header_ms: int | None = None
     display_text: str | None = None
     display_protected: list[str] = field(default_factory=list)
+    display_links: list[dict[str, str]] = field(default_factory=list)
 
     def header(self, name: str) -> str:
         return " ".join(self.headers.get(name.lower(), []))

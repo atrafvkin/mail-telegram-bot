@@ -49,11 +49,12 @@ def test_synthetic_real_world_layout_preserves_words_links_and_serialized_body()
         "👩🏽‍💻",
         "می‌روم",
         "Вы получили письмо по подписке",
-        "https://service.example/item?id=42&lang=ru",
     ]:
         assert phrase in body
     assert not re.search(r"\n{3,}", body) and "\u2800" not in body
     assert "discard()" not in body and ".spacer" not in body
+    assert "https://service.example/item?id=42&lang=ru" in json.dumps(payload)
+    assert "Открыть заявку" in body and "html" not in body
     assert '"type": "url"' in json.dumps(payload)
     assert hashlib.sha256(raw).hexdigest() == before
     assert len(body.splitlines()) < 50
