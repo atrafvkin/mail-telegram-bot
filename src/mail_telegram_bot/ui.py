@@ -111,7 +111,20 @@ class UI:
                     if linked_part and linked_part.generation != message.generation:
                         await self.emit(s, job.id, "это старая версия карточки; новая карточка не изменена.")
                         return True
-                    if cb.used:
+                    if cb.command == "set_rule" and cb.payload.get(
+                        "confirmation"
+                    ) != message.pending_rule.get("token"):
+                        await enqueue(
+                            s,
+                            "old-confirmation:" + job.id,
+                            "notice",
+                            "refresh",
+                            {"message_id": message.id},
+                            automatic=False,
+                        )
+                        cb.used = True
+                        return True
+                    if cb.used and cb.command not in {"ALWAYS_ARCHIVE", "ALWAYS_TRASH"}:
                         await self.emit(
                             s,
                             job.id,
@@ -170,6 +183,10 @@ class UI:
 
     async def command(self, job):
         command, payload = job.payload["command"], job.payload
+        if command in {"ALWAYS_ARCHIVE", "ALWAYS_TRASH", "cancel_rule"}:
+            return await self.service.delivery.confirmation(
+                payload, command.removeprefix("ALWAYS_") if command != "cancel_rule" else None
+            )
         if command in {"KEEP", "ARCHIVE", "TRASH"}:
             async with self.db.sessions.begin() as s:
                 await enqueue(
@@ -195,6 +212,19 @@ class UI:
             return await self.service.triage.undo_action(job)
         if command == "set_rule" and payload.get("message_id") and payload["action"] in {"ARCHIVE", "TRASH"}:
             async with self.db.sessions.begin() as s:
+                message = await s.get(Message, payload["message_id"], with_for_update=True)
+                if not payload.get("confirmation") or payload["confirmation"] != message.pending_rule.get(
+                    "token"
+                ):
+                    await enqueue(
+                        s,
+                        "expired-confirm:" + job.id,
+                        "notice",
+                        "refresh",
+                        {"message_id": message.id},
+                        automatic=False,
+                    )
+                    return True
                 await enqueue(
                     s,
                     "manual-rule:" + job.id,
@@ -250,42 +280,6 @@ class UI:
             if command == "menu":
                 rows = [[await self.button(s, label, cmd) for label, cmd in row] for row in MENU]
                 await self.emit(s, job.id, "почтовый помощник", rows)
-            elif command in {"ALWAYS_ARCHIVE", "ALWAYS_TRASH"}:
-                message = await s.get(Message, payload["message_id"])
-                if not message.sender:
-                    await self.emit(s, job.id, "from неоднозначен: правило отправителя недоступно")
-                else:
-                    action = command.removeprefix("ALWAYS_")
-                    rows = [
-                        [
-                            await self.button(
-                                s,
-                                "подтвердить сохранение правила",
-                                "set_rule",
-                                {
-                                    "sender": message.sender,
-                                    "action": action,
-                                    "message_id": message.id,
-                                    "revision": payload["revision"],
-                                },
-                            )
-                        ],
-                        await self.navigation(s),
-                    ]
-                    await self.emit(
-                        s,
-                        job.id,
-                        f"точный адрес: {message.sender}\nдействие: {action.lower()}\n"
-                        "правило действует на все письма этого адреса, включая коды и вложения. "
-                        "старые письма автоматически не обрабатываются. отписка выключена.\n"
-                        + (
-                            "режим проверки: после подтверждения правило будет сохранено, но сейчас почта не изменится. "
-                            "изменения почты начнутся только в live."
-                            if (await s.get(Setting, 1)).value["mode"] == "review"
-                            else "правило будет сохранено после подтверждения."
-                        ),
-                        rows,
-                    )
             elif command in {"pause", "resume", "pause_menu", "schedule", "timezone", "mode", "settings"}:
                 settings = await s.get(Setting, 1, with_for_update=True)
                 value = dict(settings.value)

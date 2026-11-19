@@ -8,6 +8,7 @@ from email.utils import getaddresses, parsedate_to_datetime
 
 from bs4 import BeautifulSoup
 
+from .display import html_display, normalize_text
 from .domain import Attachment, Mail, address
 
 
@@ -64,7 +65,7 @@ def parse_gmail(data: dict) -> Mail:
         mail.sender = address(sender)
     except ValueError:
         mail.problems.append("неоднозначный from")
-    texts = []
+    texts, displays = [], []
 
     def walk(part, path):
         mime = part.get("mimeType", "application/octet-stream").lower()
@@ -128,6 +129,7 @@ def parse_gmail(data: dict) -> Mail:
             text = raw.decode("utf-8", errors="replace")
         if mime == "text/html":
             mail.html_present = True
+            html = text
             soup = BeautifulSoup(text, "html.parser")
             mail.preserve_layout = mail.preserve_layout or bool(soup.select("table, pre, code"))
             if soup.select("blockquote, .gmail_quote, .yahoo_quoted"):
@@ -135,6 +137,11 @@ def parse_gmail(data: dict) -> Mail:
             for el in soup(["script", "style", "head"]):
                 el.decompose()
             text = soup.get_text("\n")
+            display, protected = html_display(html)
+            displays.append(display)
+            mail.display_protected.extend(protected)
+        else:
+            displays.append(normalize_text(text))
         texts.append(text)
 
     try:
@@ -142,6 +149,10 @@ def parse_gmail(data: dict) -> Mail:
     except (ValueError, TypeError, KeyError):
         mail.problems.append("ошибка mime-разбора; требуется оригинал")
     mail.text = "\n\n".join(texts)
+    # Filtering and cache identities retain the historical source extraction.
+    # Only the independently stored presentation copy loses email layout.
+    if mail.html_present and texts:
+        mail.display_text = "\n\n".join(displays)
     mail.current_text = mail.text
     if re.search(
         r"(?m)^\s*>|^-{2,}\s*(?:original|forwarded)|^On .+wrote:|^.*писал\(а\):", mail.text, re.IGNORECASE

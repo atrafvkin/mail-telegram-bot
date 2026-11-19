@@ -91,6 +91,7 @@ class Message(Base):
     resolution_id: Mapped[str | None] = mapped_column(String)
     generation: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     operation_status: Mapped[str] = mapped_column(Text, default="", server_default="")
+    pending_rule: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     revision: Mapped[int] = mapped_column(Integer, default=0)
     problem: Mapped[str | None] = mapped_column(Text)
     created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

@@ -15,6 +15,8 @@ from aiogram.types import (
     ReplyParameters,
 )
 
+from .display import normalize_blocks
+
 
 class SentId(int):
     def __new__(cls, message):
@@ -115,6 +117,7 @@ class Telegram:
 
     async def rich(self, blocks, files, rows, reply=None, silent=True):
         """Upload all documents in one multipart sendRichMessage; retain reusable file ids."""
+        blocks = normalize_blocks(blocks)
         uploaded = [
             InputRichBlockDocument(document=InputMediaDocument(media=FSInputFile(path, filename=name)))
             for path, name in files
@@ -144,7 +147,7 @@ class Telegram:
             message = await self.bot.edit_message_text(
                 chat_id=self.chat_id,
                 message_id=message_id,
-                rich_message=InputRichMessage(blocks=blocks, skip_entity_detection=True),
+                rich_message=InputRichMessage(blocks=normalize_blocks(blocks), skip_entity_detection=True),
                 reply_markup=keyboard(rows),
             )
             return SentId(message) if not isinstance(message, bool) else None

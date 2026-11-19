@@ -54,6 +54,8 @@ class Mail:
     # 0 plus unknown denotes absent/invalid internalDate; never substitute polling time.
     received_source: str = "internalDate"
     date_header_ms: int | None = None
+    display_text: str | None = None
+    display_protected: list[str] = field(default_factory=list)
 
     def header(self, name: str) -> str:
         return " ".join(self.headers.get(name.lower(), []))

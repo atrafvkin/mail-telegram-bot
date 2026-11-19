@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
+from .display import body_text, normalize_blocks, rich_body
 from .domain import Mail
 from .presentation import UNAVAILABLE, fallback
 
@@ -57,7 +58,7 @@ def definitions(mail: Mail, message_id, rows, mode, prepared=None):
         ),
         paragraph(["Тема: ", utf8_prefix(subject, 2000) if header_large else subject]),
     ]
-    body = prepared["formatted_body"] or "[текст отсутствует; см. вложения и оригинал]"
+    body = body_text(mail, prepared) or "[текст отсутствует; см. вложения и оригинал]"
     if header_large or len((header_plain + summary + body).encode("utf-8")) > TEXT_BUDGET:
         full = header_plain + "\n\n" + body
         files.append({"kind": "text", "name": "полный-текст.txt", "text": full})
@@ -78,7 +79,11 @@ def definitions(mail: Mail, message_id, rows, mode, prepared=None):
             {"type": "divider"},
             paragraph(bold("Текст письма")),
         ]
-        blocks.append(paragraph(body if index == 0 else "продолжение файлов того же письма"))
+        blocks.extend(
+            rich_body(body, mail.display_protected)
+            if index == 0
+            else [paragraph("продолжение файлов того же письма")]
+        )
         if len(groups) > 1:
             blocks.append(
                 paragraph(f"письмо {message_id} · часть {index + 1}/{len(groups)}; превышен лимит 50 файлов")
@@ -86,7 +91,9 @@ def definitions(mail: Mail, message_id, rows, mode, prepared=None):
         blocks.append({"type": "footer", "text": f"письмо {message_id}"})
         if mode == "review":
             blocks.append({"type": "footer", "text": "режим проверки: почта не изменяется"})
-        result.append((f"rich:{index}", "rich", {"blocks": blocks, "files": group, "rows": rows}))
+        result.append(
+            (f"rich:{index}", "rich", {"blocks": normalize_blocks(blocks), "files": group, "rows": rows})
+        )
     return result
 
 
@@ -102,6 +109,12 @@ def status_text(message):
         text += "\n" + message.operation_status
     elif message.processing == "review":
         text += "\nрежим проверки: почта не изменена"
+        if message.decision.get("rule_id") == "sender":
+            text += (
+                "\nсохранённое правило точного отправителя: "
+                + message.decision["action"].lower()
+                + " (предпросмотр)"
+            )
     if message.problem:
         text += "\n" + message.problem
     return utf8_prefix(text, 1800)

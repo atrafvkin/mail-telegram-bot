@@ -20,6 +20,7 @@ from .db import (
     record_decision,
     uid,
 )
+from .display import normalize_blocks, normalize_text
 from .domain import Attachment, Mail, original_url
 from .presentation import Presenter, source_hash
 from .triage import sent_part
@@ -39,7 +40,26 @@ async def card_buttons(s, message):
         cb = Callback(id=uid(), command=command, message_id=message.id, revision=message.revision)
         s.add(cb)
         buttons.append((label, cb.id))
-    return [buttons[:3], buttons[3:]]
+    rows = [buttons[:3], buttons[3:]]
+    if message.pending_rule:
+        action = message.pending_rule["action"]
+        cb = Callback(
+            id=uid(),
+            command="set_rule",
+            message_id=message.id,
+            revision=message.revision,
+            payload={"action": action, "confirmation": message.pending_rule["token"]},
+        )
+        cancel = Callback(id=uid(), command="cancel_rule", message_id=message.id, revision=message.revision)
+        s.add_all([cb, cancel])
+        rows.append([("подтвердить сохранение правила", cb.id), ("отмена правила", cancel.id)])
+    if message.triage_state == "processing" or (message.problem or "").startswith("задача action"):
+        retry = Callback(id=uid(), command="retry")
+        history = Callback(id=uid(), command="actions")
+        s.add_all([retry, history])
+        recovery = [[("повторить незавершённое", retry.id), ("последние действия", history.id)]]
+        return recovery if message.triage_state == "processing" else rows + recovery
+    return rows
 
 
 class Delivery:
@@ -482,17 +502,54 @@ class Delivery:
 
     async def refresh_card(self, message_id):
         async with self.db.engine.begin() as connection:
-            await connection.execute(
-                text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": "card-edit:" + message_id},
-            )
+            # Resolution and repair use the same order. Never resurrect a closing card.
+            for prefix in ("triage:", "card-edit:"):
+                await connection.execute(
+                    text("select pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": prefix + message_id},
+                )
             return await self._refresh_card(message_id)
+
+    async def confirmation(self, payload, action=None):
+        mid = payload["message_id"]
+        async with self.db.engine.begin() as conn:
+            for prefix in ("triage:", "card-edit:"):
+                await conn.execute(
+                    text("select pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": prefix + mid}
+                )
+            async with self.db.sessions.begin() as s:
+                message = await s.get(Message, mid, with_for_update=True)
+                if message.triage_state != "open" or message.revision != payload.get("revision"):
+                    return True
+                if not action:
+                    message.pending_rule, message.operation_status = (
+                        {},
+                        "подтверждение правила отменено. правило не изменено.",
+                    )
+                elif not message.sender:
+                    message.operation_status = "from неоднозначен: правило отправителя недоступно"
+                else:
+                    message.pending_rule = {"action": action, "token": uid()}
+                    mode = (await s.get(Setting, 1)).value["mode"]
+                    verb = "архивировать" if action == "ARCHIVE" else "перемещать в корзину"
+                    message.operation_status = (
+                        f"подтвердите правило: {verb} письма точного адреса {message.sender}. "
+                        "оно применится к этому и следующим новым письмам, включая коды и вложения. "
+                        "старая почта не обрабатывается, отписка выключена. правило пока не сохранено. "
+                        + (
+                            "режим проверки: после подтверждения правило сохранится, действие с письмом будет симулировано; gmail не изменится."
+                            if mode == "review"
+                            else "после подтверждения действие будет выполнено в gmail."
+                        )
+                    )
+            await self._refresh_card(mid)
+        return True
 
     async def _refresh_card(self, message_id):
         async with self.db.sessions.begin() as s:
             await lock_message(s, message_id)
             message = await s.get(Message, message_id)
-            if not message.card_id or message.triage_state != "open":
+            if not message.card_id or message.triage_state not in {"open", "processing"}:
                 return
             if message.card_chat_id not in {None, self.config.owner_chat_id}:
                 raise ValueError("карточка принадлежит другому чату")
@@ -501,7 +558,12 @@ class Delivery:
                     (
                         await s.scalars(
                             select(Part)
-                            .where(Part.message_id == message_id, Part.kind == "rich", Part.state == "sent")
+                            .where(
+                                Part.message_id == message_id,
+                                Part.kind == "rich",
+                                Part.state == "sent",
+                                Part.generation == message.generation,
+                            )
                             .order_by(Part.position)
                         )
                     ).all()
@@ -521,7 +583,7 @@ class Delivery:
                 if blocks is None:
                     raise ValueError("не сохранена структура rich-карточки")
                 await self.telegram.edit_rich(
-                    telegram_id, [*blocks, {"type": "footer", "text": status}], rows
+                    telegram_id, [*normalize_blocks(blocks), {"type": "footer", "text": status}], rows
                 )
             return
         async with self.db.sessions.begin() as s:
@@ -535,7 +597,7 @@ class Delivery:
             status = "\n" + status_text(message)
             card_id = message.card_id
         # Original card content is preserved; only the footer and callback revision change.
-        await self.telegram.edit(card_id, content["text"] + status[:300], rows)
+        await self.telegram.edit(card_id, normalize_text(content["text"]) + status[:1100], rows)
 
     async def recovery(self, s, message):
         cb = Callback(id=uid(), command="view", payload={"message_id": message.id})

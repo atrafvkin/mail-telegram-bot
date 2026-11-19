@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, text
 
 from .db import Message, Presentation, uid
+from .display import normalize_text, presentation_mail
 
 PROMPT_VERSION = "mail-presentation-1"
 UNAVAILABLE = "Краткое описание временно недоступно"
@@ -58,13 +59,8 @@ def layout_sensitive(mail):
 
 
 def safe_body(mail):
-    body = mail.text
-    if layout_sensitive(mail):
-        return body
-    body = body.replace("\r\n", "\n").replace("\r", "\n")
-    body = re.sub(r"[ \u00a0\u2009\u202f]+", " ", body)
-    body = re.sub(r" *\n *", "\n", body)
-    return re.sub(r"\n{3,}", "\n\n", body).strip()
+    mail = presentation_mail(mail)
+    return normalize_text(mail.text, mail.display_protected)
 
 
 def valid_body(mail, candidate):
@@ -214,6 +210,7 @@ class Presenter:
             return result.value
 
     async def generate(self, mail, row_id):
+        mail = presentation_mail(mail)
         base = fallback(mail)
         key = self.option("openai_api_key", None)
         key = key.get_secret_value() if key else ""

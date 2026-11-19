@@ -197,7 +197,13 @@ async def test_all_five_buttons_through_persistent_event_pipeline_review(service
     if command.startswith("ALWAYS"):
         async with service.db.sessions() as s:
             assert not list((await s.scalars(select(SenderRule))).all())
-        assert any("после подтверждения" in x.get("text", "") for x in service.telegram.sent)
+        from mail_telegram_bot.display import rich_plain
+
+        assert len(service.telegram.sent) == 1  # Confirmation edits the clicked card, never an old menu.
+        assert any(
+            mid == 1 and "после подтверждения" in rich_plain(blocks)
+            for mid, blocks, _ in service.telegram.edits
+        )
         await click(service, "set_rule", 601)
         async with service.db.sessions() as s:
             rule = await s.scalar(select(SenderRule))

@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .config import StartupError, schedule_times
 from .db import Callback, Event, Job, Message, Part, Presentation, Run, Setting, enqueue, now, uid
+from .display_repair import DisplayRepair
 from .public_pages import PAGES, information
 from .queue import Queue
 from .schedule import next_check, scheduling_window
@@ -113,6 +114,7 @@ class Runtime:
     def __init__(self, service):
         self.service, self.db, self.config = service, service.db, service.config
         self.ui = UI(service)
+        self.display_repair = DisplayRepair(service)
         self.queue = Queue(
             self.db,
             {
@@ -133,6 +135,7 @@ class Runtime:
                 "cleanup": service.triage.cleanup,
                 "undo_triage": service.triage.undo,
                 "repair_keyboard": service.repair_keyboard,
+                "display_repair": self.display_repair.repair,
             },
         )
         self.started = now()
@@ -399,6 +402,7 @@ class Runtime:
                         await leader.execute(text("select 1"))
 
                 await self.service.triage.migrate_history()
+                await self.display_repair.schedule()
                 async with asyncio.TaskGroup() as group:
                     group.create_task(self.poll(bot_id))
                     group.create_task(leader_watch())

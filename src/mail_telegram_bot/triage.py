@@ -159,6 +159,7 @@ class Triage:
                     s.add(resolution)
                     await s.flush()
                     message.triage_state, message.resolution_id = "processing", resolution.id
+                    message.pending_rule = {}
                 if resolution.state in {"closed", "undone", "stale"}:
                     return True
                 if resolution.kind.startswith("ALWAYS_") and not resolution.rule_after:
@@ -400,6 +401,7 @@ class Triage:
                     if part.state == "pending":
                         part.state = "cancelled"
                 message.triage_state, message.resolution_id, message.resolved = "open", None, False
+                message.pending_rule = {}
                 message.generation += 1
                 message.revision += 1
                 message.started, message.card_id = False, None

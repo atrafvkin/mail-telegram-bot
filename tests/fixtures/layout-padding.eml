@@ -1,0 +1,21 @@
+From: Example Notifications <notice@service.example>
+To: owner@recipient.example
+Subject: Synthetic layout regression
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><head><style>.spacer {height:999px}</style><script>discard()</script></head><body>
+<table role="presentation"><tbody><tr><td style="font-size:0">
+<table><tr style="display:none"><td>Можно выбрать другой вариант</td></tr>
+<tr style="display:none;max-height:0;overflow:hidden"><td>&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</td></tr>
+<tr><td height="999">&nbsp;⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀</td></tr>
+</table>
+<div><p>&nbsp;</p><div> </div><br><br><br><br></div>
+<table role="presentation"><tr><td><p>Получен ответ на заявку.</p>
+<p>Заявка: ассистент. Контакт: Иван Примеров.</p><p>Код: 482761. Сумма: 12 500 ₽. Дата: 20.11.2026.</p>
+<a href="https://service.example/item?id=42&amp;lang=ru">Открыть заявку</a></td></tr></table>
+<p>Подпись: команда сервиса 👩🏽‍💻. می‌روم</p>
+<p>Вы получили письмо по подписке. <a href="https://service.example/preferences">Настройки</a></p>
+<img width="1" height="999" src="pixel.png" alt="spacer">
+</td></tr></tbody></table></body></html>

@@ -109,6 +109,35 @@ class Queue:
                         )
                     settings.value = {**settings.value, "access": "lost"}
                 message_id = current.payload.get("message_id")
+                if message_id and current.kind == "action" and not current.payload.get("automatic"):
+                    message = await s.get(Message, message_id, with_for_update=True)
+                    resolution = await s.scalar(select(Resolution).where(Resolution.key == current.key))
+                    if message and message.triage_state != "closed":
+                        message.operation_status = (
+                            (
+                                "правило сохранено. "
+                                if resolution and resolution.rule_after
+                                else "правило не сохранено. "
+                                if current.payload.get("kind", "").startswith("ALWAYS_")
+                                else ""
+                            )
+                            + f"действие с письмом не завершено: {safe_error}. карточка сохранена. "
+                            + (
+                                "повторите незавершённое действие."
+                                if current.state == "failed"
+                                else "повтор выполняется автоматически."
+                            )
+                        )
+                        if resolution:
+                            resolution.result = message.operation_status
+                        await enqueue(
+                            s,
+                            f"action-feedback:{current.id}:{current.attempts}",
+                            "notice",
+                            "refresh",
+                            {"message_id": message_id},
+                            automatic=False,
+                        )
                 if message_id and current.state == "failed":
                     message = await s.get(Message, message_id, with_for_update=True)
                     if message:

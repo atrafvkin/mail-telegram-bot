@@ -127,6 +127,12 @@ async def test_failed_main_action_keeps_card_and_retry_same_intent(service, ordi
         assert not list(await s.scalars(select(CleanupTarget)))
     assert not service.telegram.deleted
     assert any("карточка сохранена" in x.get("text", "") for x in service.telegram.sent)
+    from mail_telegram_bot.display import rich_plain
+
+    assert any(
+        card == 1 and "правило уже сохранено" in rich_plain(blocks).lower()
+        for card, blocks, _ in service.telegram.edits
+    )
     monkeypatch.setattr(service.provider, "state", original)
     await UI(service).command(job("command", command="retry"))
     await drain(Runtime(service))
