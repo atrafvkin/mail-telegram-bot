@@ -3,7 +3,8 @@ import copy
 
 import pytest
 from conftest import FakeProvider, job, live, save_mail
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from mail_telegram_bot.db import Account, InboxArchiveItem, Message, Setting, lock_message, now
 from mail_telegram_bot.gmail import Gmail
@@ -117,6 +118,41 @@ async def test_timeout_after_mutation_reconciles_without_replay_and_does_not_cla
     assert len(provider.batch_calls) == 1
     await admin.undo(ACCOUNT, planned["operation_id"])
     assert len(provider.batch_calls) == 1  # unknown attribution never enters automatic undo
+
+
+async def test_lost_coordinator_during_metadata_stops_write_and_resumes_same_operation(
+    service, ordinary, monkeypatch
+):
+    admin, provider = setup(service, ordinary, 2)
+    planned = await admin.prepare(ACCOUNT)
+    original_lock, original_metadata = admin.lock, provider.metadata
+    coordinator_pid = None
+    disconnected = False
+
+    async def capture_lock(connection):
+        nonlocal coordinator_pid
+        await original_lock(connection)
+        coordinator_pid = await connection.scalar(text("select pg_backend_pid()"))
+
+    async def disconnect_during_read(mid):
+        nonlocal disconnected
+        metadata = await original_metadata(mid)
+        if not disconnected:
+            disconnected = True
+            async with service.db.engine.begin() as connection:
+                await connection.execute(text("select pg_terminate_backend(:pid)"), {"pid": coordinator_pid})
+        return metadata
+
+    monkeypatch.setattr(admin, "lock", capture_lock)
+    monkeypatch.setattr(provider, "metadata", disconnect_during_read)
+    with pytest.raises(DBAPIError):
+        await admin.apply(ACCOUNT, planned["operation_id"])
+    assert not provider.batch_calls
+    assert all("INBOX" in mail.labels for mail in provider.messages.values())
+    result = await admin.apply(ACCOUNT, planned["operation_id"])
+    assert result["counts"] == {"archived": 2}
+    assert result["manifest_hash"] == planned["manifest_hash"]
+    assert len(provider.batch_calls) == 1
 
 
 async def test_failure_before_mutation_resumes_same_manifest_and_skips_readded_mail(service, ordinary):

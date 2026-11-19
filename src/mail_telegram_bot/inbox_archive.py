@@ -111,6 +111,7 @@ class InboxArchiver:
                 )
             # Finish all pages twice before the first write. Union plus history closes page drift.
             while True:
+                await connection.execute(select(1))
                 async with self.db.sessions() as s:
                     operation = await s.get(InboxArchive, operation_id)
                     scan = dict(operation.scan)
@@ -140,6 +141,7 @@ class InboxArchiver:
                     operation.scan = scan
             # All label events, not the normal synchronizer's messageAdded-only cursor.
             while scan["phase"] == "history":
+                await connection.execute(select(1))
                 page = await self.read(self.provider.all_history, operation.start_history, scan.get("token"))
                 changes = dict(scan.get("changes", {}))
                 for event in page.get("history", []):
@@ -164,6 +166,7 @@ class InboxArchiver:
                     scan.update({"phase": "freeze", "end_history": str(page["historyId"])})
                 async with self.db.sessions.begin() as s:
                     (await s.get(InboxArchive, operation_id)).scan = scan
+            await connection.execute(select(1))
             async with self.db.sessions.begin() as s:
                 operation = await s.get(InboxArchive, operation_id, with_for_update=True)
                 items = list(
@@ -258,7 +261,10 @@ class InboxArchiver:
             pending = [i for i in items if i.state in {"pending", "applying", "error"}]
             # Small batches shorten lock times. The API adapter enforces the hard 1000-id ceiling.
             for offset in range(0, len(pending), 100):
-                await self.batch(pending[offset : offset + 100])
+                # Keep the coordinating transaction active during long quota-paced operations.
+                await connection.execute(select(1))
+                await self.batch(pending[offset : offset + 100], connection)
+            await connection.execute(select(1))
             async with self.db.sessions.begin() as s:
                 (await s.get(InboxArchive, operation_id)).state = "complete"
         return await self.status(operation_id)
@@ -296,7 +302,7 @@ class InboxArchiver:
             # No triage/delivery/revision/generation changes and no card refresh or GPT work.
             message.labels, message.history_id = current["labels"], current["history_id"]
 
-    async def batch(self, items):
+    async def batch(self, items, coordinator=None):
         async with self.db.engine.begin() as locks:
             await lock_providers(locks, 1, [item.provider_id for item in items])
             current = await self.metadata([i.provider_id for i in items])
@@ -329,6 +335,10 @@ class InboxArchiver:
                     item.problem = None
             if not ready:
                 return
+            # A lost advisory-lock connection must stop writes, not silently continue unlocked.
+            if coordinator is not None:
+                await coordinator.execute(select(1))
+            await locks.execute(select(1))
             ids = [item.provider_id for item in ready]
             failure = None
             try:
@@ -437,6 +447,7 @@ class InboxArchiver:
             await self.identity(expected)
             _, items = await self.manifest(operation_id)
             for original in items:
+                await connection.execute(select(1))
                 if original.state != "archived" or original.undo_state in {
                     "done",
                     "reconciled",
@@ -459,6 +470,8 @@ class InboxArchiver:
                             item.undo_state = "skipped_later"
                             continue
                         item.undo_state = "applying"
+                    await connection.execute(select(1))
+                    await locks.execute(select(1))
                     await self.provider.batch_modify([original.provider_id], ["INBOX"], [])
                     after = (await self.metadata([original.provider_id]))[original.provider_id]
                     async with self.db.sessions.begin() as s:
