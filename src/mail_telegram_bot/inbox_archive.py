@@ -30,10 +30,12 @@ class InboxArchiver:
         self.db, self.provider = db, provider
         self.read_gate = asyncio.Lock()
         self.next_read = 0.0
-        self.read_interval = 0.12
+        # New Gmail projects: 6000 units/minute/user, metadata GET costs 20.
+        # 200 reads/minute leave 2000 units for the normal bot and list/history calls.
+        self.read_interval = 0.3
 
     async def read(self, method, *args):
-        for attempt in range(5):
+        for attempt in range(7):
             # Keep large snapshots from bursting the Gmail per-user quota.
             async with self.read_gate:
                 clock = asyncio.get_running_loop().time()
@@ -47,7 +49,7 @@ class InboxArchiver:
                 transient = exc.status in {429, 500, 502, 503, 504} or (
                     exc.status == 403 and exc.code in {"userRateLimitExceeded", "rateLimitExceeded"}
                 )
-                if not transient or attempt == 4:
+                if not transient or attempt == 6:
                     raise
                 await asyncio.sleep(2**attempt)
 
@@ -206,12 +208,13 @@ class InboxArchiver:
                     )
                 )
             )
-        metadata = await self.metadata(sorted(set(ids) - existing))
-        async with self.db.sessions.begin() as s:
-            operation = await s.get(InboxArchive, operation_id, with_for_update=True)
-            if operation.frozen_at:
-                raise ValueError("состав операции уже зафиксирован")
-            if metadata:
+        missing = sorted(set(ids) - existing)
+        for offset in range(0, len(missing), 100):
+            metadata = await self.metadata(missing[offset : offset + 100])
+            async with self.db.sessions.begin() as s:
+                operation = await s.get(InboxArchive, operation_id, with_for_update=True)
+                if operation.frozen_at:
+                    raise ValueError("состав операции уже зафиксирован")
                 await s.execute(
                     insert(InboxArchiveItem)
                     .values(

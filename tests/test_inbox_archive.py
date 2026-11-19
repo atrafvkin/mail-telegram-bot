@@ -258,3 +258,33 @@ async def test_transient_read_quota_retries_without_writes(service, ordinary, mo
     with pytest.raises(ProviderError):
         await admin.read(permanent, "0")
     assert delays == [1]
+
+
+async def test_snapshot_resume_keeps_completed_portions_and_original_boundary(service, ordinary, monkeypatch):
+    from sqlalchemy import func
+
+    from mail_telegram_bot.db import InboxArchive
+
+    admin, provider = setup(service, ordinary, 205)
+    provider.page_size = 500
+    original = provider.metadata
+    calls = 0
+
+    async def interrupted(mid):
+        nonlocal calls
+        calls += 1
+        if calls == 101:
+            raise OSError("synthetic interrupted read")
+        return await original(mid)
+
+    monkeypatch.setattr(provider, "metadata", interrupted)
+    with pytest.raises(OSError):
+        await admin.prepare(ACCOUNT)
+    async with service.db.sessions() as s:
+        operation = await s.scalar(select(InboxArchive))
+        assert not operation.frozen_at
+        assert await s.scalar(select(func.count()).select_from(InboxArchiveItem)) == 100
+        boundary = operation.boundary
+    plan = await admin.prepare(ACCOUNT, operation.id)
+    assert plan["selected"] == 205 and plan["boundary"] == boundary.isoformat()
+    assert not provider.batch_calls
