@@ -256,6 +256,10 @@ def test_candidate_filter_includes_purchase_and_other_payment_wording(subject):
     assert candidate(subject, "")
 
 
+def test_unsubscribe_footer_alone_is_not_a_financial_candidate():
+    assert not candidate("New arrivals", "See our collection. Unsubscribe from these emails.")
+
+
 @pytest.mark.parametrize(
     "payment", ["Not paid", "Payment failed", "You will be charged", "Invoice", "Payment pending"]
 )

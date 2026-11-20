@@ -71,7 +71,7 @@ def financial_text(payload):
 def candidate(subject, body):
     return bool(
         re.search(
-            r"invoice|receipt|payment|paid|charge|billing|refund|subscr|renew|membership|purchase|"
+            r"invoice|receipt|payment|paid|charge|billing|refund|subscription|renew|membership|purchase|"
             r"подпис|оплат|плат[её]ж|списан|сч[её]т|квитанц|чек\b|возврат|продлен|продлён|тариф|"
             r"купили|куплен|покупк|abonnement|paiement|rechnung|zahlung|suscripci|factura|fatura|pagamento|pagado|pago|recibo|renovaci|"
             r"(?:usd|eur|rub|gbp|aed|руб\.?|[$€£₽])\s*\d|\d\s*(?:usd|eur|rub|gbp|aed|руб\.?|[$€£₽])",
