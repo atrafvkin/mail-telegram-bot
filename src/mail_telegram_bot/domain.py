@@ -57,6 +57,7 @@ class Mail:
     display_text: str | None = None
     display_protected: list[str] = field(default_factory=list)
     display_links: list[dict[str, str]] = field(default_factory=list)
+    finance_text: str | None = None
 
     def header(self, name: str) -> str:
         return " ".join(self.headers.get(name.lower(), []))

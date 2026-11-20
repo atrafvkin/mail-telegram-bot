@@ -41,6 +41,7 @@ class Config(BaseSettings):
     telegram_document_limit: int = 50_000_000
 
     gpt_enabled: bool = True
+    subscriptions_enabled: bool = True
     openai_api_key: SecretStr = SecretStr("")
     openai_model: str = "gpt-6-luna"
     openai_timeout_seconds: float = Field(default=30, gt=0, le=30)

@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup
 
 from .display import html_display, normalize_text
 from .domain import Attachment, Mail, address
+from .finance_text import financial_text
 
 
 def decode64(value: str) -> bytes:
@@ -43,6 +44,7 @@ def parse_gmail(data: dict) -> Mail:
     )
     mail.received_source = source
     payload = data.get("payload", {})
+    mail.finance_text = financial_text(payload)
     for item in payload.get("headers", []):
         mail.headers.setdefault(item["name"].lower(), []).append(header_text(item["value"], mail.problems))
     mail.subject = mail.header("subject")

@@ -11,8 +11,12 @@ from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, text
 
-from .db import Message, Presentation, uid
+from .db import FinanceSource, Message, Presentation, uid
 from .display import normalize_text, presentation_mail
+from .finance import source_data
+from .finance_extraction import SYSTEM as FINANCE_SYSTEM
+from .finance_extraction import FinanceExtraction
+from .finance_text import candidate
 
 PROMPT_VERSION = "mail-presentation-1"
 UNAVAILABLE = "Краткое описание временно недоступно"
@@ -42,6 +46,10 @@ class ModelPresentation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     summary_sentences_ru: list[str]
     formatted_body: str
+
+
+class CombinedPresentation(ModelPresentation):
+    financial_facts: FinanceExtraction
 
 
 def source_hash(mail):
@@ -140,6 +148,7 @@ class Prepared:
     request_id: str | None = None
     usage: dict | None = None
     latency_ms: int = 0
+    financial: dict | None = None
 
 
 class Presenter:
@@ -195,6 +204,26 @@ class Presenter:
                     result.usage or {},
                     result.latency_ms,
                 )
+                if result.financial is not None:
+                    source = await s.scalar(
+                        select(FinanceSource)
+                        .where(
+                            FinanceSource.account_id == row.account_id,
+                            FinanceSource.provider_id == row.provider_id,
+                        )
+                        .with_for_update()
+                    )
+                    if source and source.state == "pending" and not source.result_cipher:
+                        source.result_cipher, source.state = self.db.encrypt(result.financial), "extracted"
+                        source.calls = [
+                            *source.calls,
+                            {
+                                "shared": True,
+                                "status": "completed",
+                                "request_id": result.request_id,
+                                "usage": result.usage or {},
+                            },
+                        ]
             print(
                 json.dumps(
                     {
@@ -218,10 +247,32 @@ class Presenter:
             return Prepared(base, "disabled")
         if not key and self.client is None:
             return Prepared(base, "missing_key")
-        data = json.dumps(payload(mail), ensure_ascii=False)
+        value = payload(mail)
+        financial_source = source_data(mail)
+        combined = (
+            self.option("subscriptions_enabled", False)
+            and len(mail.text.encode()) < 12000
+            and candidate(mail.subject, financial_source["body"])
+        )
+        system = SYSTEM
+        if combined:
+            value["financial_input"] = {
+                k: financial_source[k] for k in ("subject", "sender", "body", "attachments_present")
+            }
+            system = (
+                SYSTEM.replace(
+                    "Верни только предусмотренную структурированную пару полей:",
+                    "Верни поля оформления ниже и дополнительное поле financial_facts:",
+                )
+                + "\nДля financial_facts используй ТОЛЬКО financial_input, не тело для оформления.\n"
+                + FINANCE_SYSTEM
+            )
+        data = json.dumps(value, ensure_ascii=False)
         # UTF-8 byte counts bound token count conservatively, including JSON escaping.
-        input_bound = len((SYSTEM + data).encode()) + 1024
-        output_bound = len(json.dumps(mail.text, ensure_ascii=False).encode()) + 4096
+        input_bound = len((system + data).encode()) + 1024
+        output_bound = (
+            len(json.dumps(mail.text, ensure_ascii=False).encode()) + 4096 + (5000 if combined else 0)
+        )
         output_cap = self.option("openai_max_output_tokens", 32_000)
         if (
             len(data.encode()) > self.option("openai_max_input_bytes", 24_000)
@@ -236,7 +287,7 @@ class Presenter:
                 api_key=key, max_retries=0, timeout=self.option("openai_timeout_seconds", 30)
             )
         started, request_id, usage = time.monotonic(), None, {}
-        status = "error"
+        status, financial = "error", None
         try:
             for attempt in range(self.option("openai_max_attempts", 2)):
                 # Persist before submitting so a restart cannot cause another paid request.
@@ -247,8 +298,8 @@ class Presenter:
                     async with asyncio.timeout(self.option("openai_timeout_seconds", 30)):
                         response = await client.responses.parse(
                             model=self.option("openai_model", "gpt-6-luna"),
-                            input=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": data}],
-                            text_format=ModelPresentation,
+                            input=[{"role": "system", "content": system}, {"role": "user", "content": data}],
+                            text_format=CombinedPresentation if combined else ModelPresentation,
                             store=False,
                             reasoning={"effort": "none"},
                             max_output_tokens=output_bound,
@@ -271,6 +322,8 @@ class Presenter:
                         status = "invalid_structure"
                     else:
                         parsed = response.output_parsed
+                        if combined and getattr(parsed, "financial_facts", None) is not None:
+                            financial = parsed.financial_facts.model_dump()
                         summary_ok, body_ok = (
                             valid_summary(mail, parsed.summary_sentences_ru),
                             valid_body(mail, parsed.formatted_body),
@@ -312,4 +365,4 @@ class Presenter:
         finally:
             if owned:
                 await client.close()
-        return Prepared(base, status, request_id, usage, int((time.monotonic() - started) * 1000))
+        return Prepared(base, status, request_id, usage, int((time.monotonic() - started) * 1000), financial)

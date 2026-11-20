@@ -10,7 +10,8 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
 from .db import Account
-from .mime import decode64, parse_gmail
+from .finance_text import financial_text
+from .mime import decode64, header_text, parse_gmail
 from .provider import AccessLost, ProviderError
 
 SCOPE = "https://www.googleapis.com/auth/gmail.modify"
@@ -202,6 +203,40 @@ class Gmail:
             "GET", f"/messages/{message_id}", params={"format": "minimal", "fields": "id,labelIds,historyId"}
         )
         return {"labels": sorted(data.get("labelIds", [])), "history_id": str(data["historyId"])}
+
+    async def financial_message(self, message_id):
+        # No attachment endpoint, raw EML download, URL fetch, or file decoder is used.
+        unavailable = False
+        try:
+            data = await self.request("GET", f"/messages/{message_id}", params={"format": "full"})
+        except ProviderError as exc:
+            if exc.status != 413:
+                raise
+            data = await self.request("GET", f"/messages/{message_id}", params={"format": "metadata"})
+            unavailable = True
+        payload = data.get("payload", {})
+        headers = {h["name"].lower(): header_text(h["value"], []) for h in payload.get("headers", [])}
+
+        def files(part):
+            mime = part.get("mimeType", "")
+            if (
+                part.get("filename")
+                or mime == "message/rfc822"
+                or mime not in {"text/plain", "text/html"}
+                and not mime.startswith("multipart/")
+            ):
+                return 1
+            return sum(files(p) for p in part.get("parts", []))
+
+        return {
+            "subject": headers.get("subject", ""),
+            "sender": headers.get("from", ""),
+            "body": financial_text(payload),
+            "attachments_present": bool(files(payload)),
+            "received_ms": int(data.get("internalDate") or 0),
+            "unavailable_body": unavailable,
+            "labels": data.get("labelIds", []),
+        }
 
     async def modify(self, message_id, add, remove):
         await self.request(

@@ -27,6 +27,8 @@ from .db import (
 )
 from .delivery import Delivery
 from .domain import Mail
+from .finance import Finances
+from .finance_reports import MonthlyReports
 from .provider import ProviderError
 from .reports import Reports
 from .sync import Synchronizer
@@ -49,6 +51,8 @@ class Service:
         self.delivery = Delivery(db, provider, telegram, engine, config)
         self.triage = Triage(self)
         self.reports = Reports(self)
+        self.finance = Finances(self)
+        self.monthly = MonthlyReports(self)
 
     async def fetch(self, job):
         async with self.db.sessions() as s:
@@ -74,6 +78,7 @@ class Service:
                 message.processing, message.delivery = "excluded", "not_required"
                 return True
             message.content_cipher = self.db.encrypt(mail.to_dict())
+            await self.finance.capture(s, mail)
             message.processing, message.problem = "loaded", "; ".join(mail.problems) or None
             kind = "deliver" if job.payload.get("force") else "process"
             await enqueue(

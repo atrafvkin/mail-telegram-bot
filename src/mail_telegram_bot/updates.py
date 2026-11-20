@@ -45,11 +45,11 @@ def envelope(update):
         reply_text = field(reply, "text", "") or ""
         command = result["message"]["text"].split(maxsplit=1)[0] if result["message"]["text"] else ""
         if (
-            command.split("@")[0] in {"/check", "/report"}
-            and len(reply_text) <= 2048
+            command.split("@")[0] in {"/check", "/report", "/subscription_report"}
+            and len(reply_text) <= 4096
             and (
                 reply_text == "новых писем нет"
-                or reply_text.startswith(("результат проверки\n", "почта проверена · "))
+                or reply_text.startswith(("результат проверки\n", "почта проверена · ", "подписки · "))
             )
         ):
             # Only the bounded service report, never a mail/reply tree or attachments.

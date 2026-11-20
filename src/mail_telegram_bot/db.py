@@ -1,16 +1,19 @@
 import json
 import secrets
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 
 from cryptography.fernet import Fernet
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -332,6 +335,66 @@ class BulkItem(Base):
     provider_id: Mapped[str] = mapped_column(String)
     state: Mapped[str] = mapped_column(String, default="pending")
     problem: Mapped[str | None] = mapped_column(Text)
+
+
+class FinanceScan(Base):
+    __tablename__ = "finance_scans"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    lower_ms: Mapped[int] = mapped_column(BigInteger)
+    upper_ms: Mapped[int] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(String, default="listing")
+    token: Mapped[str | None] = mapped_column(String)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class FinanceSource(Base):
+    __tablename__ = "finance_sources"
+    __table_args__ = (UniqueConstraint("account_id", "provider_id"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), default=1)
+    provider_id: Mapped[str] = mapped_column(String)
+    scan_id: Mapped[str | None] = mapped_column(ForeignKey("finance_scans.id"))
+    received_ms: Mapped[int | None] = mapped_column(BigInteger)
+    content_cipher: Mapped[str] = mapped_column(Text, default="")
+    source_hash: Mapped[str] = mapped_column(String, default="")
+    state: Mapped[str] = mapped_column(String, default="fetch")
+    candidate: Mapped[bool] = mapped_column(Boolean, default=False)
+    result_cipher: Mapped[str] = mapped_column(Text, default="")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    calls: Mapped[list] = mapped_column(JSONB, default=list)
+    problem: Mapped[str | None] = mapped_column(String)
+    created: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class FinanceEvent(Base):
+    __tablename__ = "finance_events"
+    __table_args__ = (UniqueConstraint("source_id", "position"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    source_id: Mapped[str] = mapped_column(ForeignKey("finance_sources.id"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String, default="review")
+    service: Mapped[str] = mapped_column(String, default="")
+    kind: Mapped[str] = mapped_column(String, default="charge")
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(30, 8))
+    currency: Mapped[str | None] = mapped_column(String)
+    occurred_on: Mapped[date | None] = mapped_column(Date)
+    identity_key: Mapped[str | None] = mapped_column(String, unique=True)
+    duplicate_of: Mapped[str | None] = mapped_column(ForeignKey("finance_events.id"))
+    data_cipher: Mapped[str] = mapped_column(Text)
+    history_cipher: Mapped[str] = mapped_column(Text, default="")
+    manual: Mapped[bool] = mapped_column(Boolean, default=False)
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class FinanceReport(Base):
+    __tablename__ = "finance_reports"
+    month: Mapped[str] = mapped_column(String, primary_key=True)
+    content_cipher: Mapped[str] = mapped_column(Text, default="")
+    history_cipher: Mapped[str] = mapped_column(Text, default="")
+    digest: Mapped[str] = mapped_column(String, default="")
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    deliveries: Mapped[dict] = mapped_column(JSONB, default=dict)
+    dirty: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
 Index("jobs_claim", Job.lane, Job.state, Job.available)

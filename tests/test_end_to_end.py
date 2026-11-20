@@ -96,12 +96,23 @@ async def test_aiogram_update_aliases_are_persisted(service):
     async with service.db.sessions() as s:
         assert await s.get(Event, 50)
     menu = next(x for x in service.telegram.sent if x.get("text") == "почтовый помощник")
-    assert len(menu["rows"]) == 4
+    assert len(menu["rows"]) == 5
+    assert menu["rows"][-1][0][0] == "подписки"
 
 
 @pytest.mark.parametrize(
     "command",
-    ["menu", "settings", "rules", "unsubscribes", "actions", "unresolved", "filtered", "pause_menu"],
+    [
+        "menu",
+        "settings",
+        "rules",
+        "unsubscribes",
+        "actions",
+        "unresolved",
+        "filtered",
+        "pause_menu",
+        "subscriptions",
+    ],
 )
 async def test_every_menu_screen_is_usable(service, command):
     await UI(service).command(job("command", command=command))

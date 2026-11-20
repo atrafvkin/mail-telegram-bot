@@ -141,6 +141,11 @@ class Runtime:
                 "check_report": service.reports.send,
                 "report_cleanup": service.reports.cleanup,
                 "report_observe": service.reports.observe,
+                "finance_scan": service.finance.scan,
+                "finance_fetch": service.finance.fetch,
+                "finance_analyze": service.finance.analyze,
+                "finance_report": service.monthly.send,
+                "finance_observe": service.monthly.observe,
             },
         )
         self.started = now()
@@ -306,6 +311,7 @@ class Runtime:
         while True:
             await self.schedule_tick()
             await self.summaries()
+            await self.service.monthly.tick()
             if count % 120 == 0:
                 await self.cleanup()
             count += 1
@@ -401,6 +407,10 @@ class Runtime:
                         "ui",
                         "notice",
                         "cleanup",
+                        "finance_scan",
+                        "finance_fetch",
+                        "finance",
+                        "finance_notice",
                     ):
                         group.create_task(self.queue.worker(lane))
         finally:

@@ -22,6 +22,7 @@ from .db import (
     now,
     uid,
 )
+from .finance_ui import FinanceUI
 from .schedule import next_check
 from .telegram import authorized
 
@@ -30,12 +31,14 @@ MENU = [
     [("отфильтрованные", "filtered"), ("правила отправителей", "rules")],
     [("отписки", "unsubscribes"), ("последние действия", "actions")],
     [("настройки", "settings"), ("пауза / возобновить", "pause_menu")],
+    [("подписки", "subscriptions")],
 ]
 
 
 class UI:
     def __init__(self, service):
         self.service, self.db, self.config = service, service.db, service.config
+        self.finance = FinanceUI(service)
 
     async def button(self, s, label, command, payload=None):
         cb = Callback(id=uid(), command=command, payload=payload or {})
@@ -161,15 +164,25 @@ class UI:
                 command = pieces[0].removeprefix("/").split("@")[0].lower() if pieces else "menu"
                 command = {"start": "menu", "help": "menu", "проверить сейчас": "check"}.get(command, command)
                 payload = {"argument": pieces[1] if len(pieces) > 1 else ""}
+                editing = (await s.get(Setting, 1)).value.get("finance_edit")
+                if editing and raw and not raw.startswith("/"):
+                    await enqueue(
+                        s,
+                        "command:" + str(event.id),
+                        "ui",
+                        "command",
+                        {"command": "fin_edit_save", "argument": raw},
+                    )
+                    return True
                 if data["message"].get("report_reply"):
                     await enqueue(
                         s,
                         "report-observe:" + str(event.id),
                         "notice",
-                        "report_observe",
+                        "finance_observe" if command == "subscription_report" else "report_observe",
                         {"event_id": event.id},
                     )
-                    if command == "report":
+                    if command in {"report", "subscription_report"}:
                         return True
                 if command not in {
                     "menu",
@@ -186,6 +199,7 @@ class UI:
                     "timezone",
                     "mode",
                     "retry",
+                    "subscriptions",
                 }:
                     command = "menu"
             await enqueue(s, "command:" + str(event.id), "ui", "command", {"command": command, **payload})
@@ -193,6 +207,8 @@ class UI:
 
     async def command(self, job):
         command, payload = job.payload["command"], job.payload
+        if command == "subscriptions" or command.startswith("fin_"):
+            return await self.finance.command(job, self)
         if command in {"ALWAYS_ARCHIVE", "ALWAYS_TRASH", "cancel_rule"}:
             return await self.service.delivery.confirmation(
                 payload, command.removeprefix("ALWAYS_") if command != "cancel_rule" else None

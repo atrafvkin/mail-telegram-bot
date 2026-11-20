@@ -154,6 +154,10 @@ def main():
     archive.add_argument("action", choices=["prepare", "apply", "status", "undo"])
     archive.add_argument("--account", required=True)
     archive.add_argument("--operation")
+    finance = commands.add_parser("subscriptions")
+    finance.add_argument("action", choices=["scan", "status", "preview"])
+    finance.add_argument("--account", required=True)
+    finance.add_argument("--month")
     validate = commands.add_parser("validate-rules")
     validate.add_argument("--rules", type=Path, default=Path("config/rules.yaml"))
     dry = commands.add_parser("dry-run")
@@ -188,7 +192,11 @@ def main():
             asyncio.run(identify())
             return
         config = Config()
-        if args.command == "inbox-archive":
+        if args.command == "subscriptions":
+            from .finance import command
+
+            asyncio.run(command(config, args))
+        elif args.command == "inbox-archive":
             from .inbox_archive import command
 
             asyncio.run(command(config, args))

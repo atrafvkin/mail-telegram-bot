@@ -5,7 +5,7 @@ from datetime import timedelta
 from aiogram.exceptions import TelegramRetryAfter
 from sqlalchemy import or_, select, update
 
-from .db import Job, Message, Resolution, Setting, enqueue, job_origin, now, uid
+from .db import FinanceSource, Job, Message, Resolution, Setting, enqueue, job_origin, now, uid
 from .provider import AccessLost
 from .schedule import daytime
 
@@ -109,6 +109,10 @@ class Queue:
                         )
                     settings.value = {**settings.value, "access": "lost"}
                 message_id = current.payload.get("message_id")
+                if current.state == "failed" and current.kind in {"finance_fetch", "finance_analyze"}:
+                    source = await s.get(FinanceSource, current.payload["source_id"], with_for_update=True)
+                    if source and source.state not in {"done", "ignored", "outside", "unavailable"}:
+                        source.state, source.problem = "failed", safe_error
                 if message_id and current.kind == "action" and not current.payload.get("automatic"):
                     message = await s.get(Message, message_id, with_for_update=True)
                     resolution = await s.scalar(select(Resolution).where(Resolution.key == current.key))
