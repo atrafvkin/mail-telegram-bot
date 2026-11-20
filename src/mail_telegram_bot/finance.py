@@ -409,9 +409,12 @@ class Finances:
                         if (
                             other.identity_key
                             and event.identity_key
+                            and other_data.get("reference_kind") == data.get("reference_kind")
+                            and normalized(other_data.get("reference_issuer"))
+                            == normalized(data.get("reference_issuer"))
                             and other_data.get("reference") != data.get("reference")
                         ):
-                            continue  # distinct explicit payment ids prove two real payments
+                            continue  # distinct ids in the same issuer's namespace prove two payments
                         event.state = "review"
                         data["reasons"].append(
                             "возможное повторное уведомление; совпадения суммы и даты недостаточно для объединения"

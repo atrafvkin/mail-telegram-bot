@@ -136,6 +136,8 @@ async def record(service, facts, provider_id="p1", data=None):
     "changes",
     [
         {},
+        {"payment_evidence": "Благодарим за успешный платёж"},
+        {"payment_evidence": "Successful payment for your monthly subscription"},
         {
             "period": "annual",
             "amount": "240.00",
@@ -193,6 +195,21 @@ def test_non_expenses_excluded(changes):
 def test_unknown_or_invented_fields_require_review(changes):
     fact = receipt(**changes)
     assert validate_fact(fact, source([receipt()]))[0]["state"] == "review"
+
+
+@pytest.mark.parametrize(
+    "changes,field",
+    [
+        ({"currency": "USD", "currency_evidence": "$19.99"}, "currency"),
+        ({"amount": "99.99"}, "amount"),
+        ({"occurred_on": "2026-11-11"}, "occurred_on"),
+    ],
+)
+def test_unproven_model_values_are_not_prefilled_for_owner_confirmation(changes, field):
+    fact = receipt(**changes)
+    values, _ = validate_fact(fact, source([fact]))
+    assert values["state"] == "review"
+    assert values[field] is None
 
 
 def test_quote_and_attachment_payload_never_enters_analysis():
@@ -358,6 +375,21 @@ async def test_equal_values_without_reliable_link_are_not_merged_or_double_count
     async with service.db.sessions() as s:
         events = list(await s.scalars(select(FinanceEvent)))
     assert len(events) == 2 and all(e.state == "review" and e.duplicate_of is None for e in events)
+    assert (await service.monthly.snapshot("2026-11"))["totals"] == {}
+
+
+async def test_bank_and_vendor_reference_namespaces_do_not_prove_two_payments(service):
+    install(service)
+    await record(service, [receipt()])
+    bank_notice = receipt(
+        reference="bank-456",
+        reference_issuer="Example Bank",
+        reference_evidence="Example Bank payment bank-456",
+    )
+    await record(service, [bank_notice], "p2")
+    async with service.db.sessions() as s:
+        events = list(await s.scalars(select(FinanceEvent)))
+    assert len(events) == 2 and all(e.state == "review" for e in events)
     assert (await service.monthly.snapshot("2026-11"))["totals"] == {}
 
 

@@ -196,15 +196,33 @@ def validate_fact(fact, source):
     )
     if not fact.service or normalized(fact.service) not in normalized(fact.service_evidence):
         reasons.append("сервис не подтверждён")
-    if amount is None or amount not in amounts_in(fact.amount_evidence):
+    amount_proven = (
+        amount is not None
+        and amount in amounts_in(fact.amount_evidence)
+        and bool(normalized(fact.amount_evidence))
+        and normalized(fact.amount_evidence) in corpus
+    )
+    if not amount_proven:
         reasons.append("фактически оплаченная сумма не подтверждена")
     currency_text = normalized(fact.currency_evidence)
-    if currency not in CURRENCIES or not (
-        re.search(rf"(?<![a-z]){re.escape(currency.lower())}(?![a-z])", currency_text)
-        or any(symbol in currency_text for symbol in SYMBOLS.get(currency, ()))
-    ):
+    currency_proven = (
+        currency in CURRENCIES
+        and bool(currency_text)
+        and currency_text in corpus
+        and (
+            re.search(rf"(?<![a-z]){re.escape(currency.lower())}(?![a-z])", currency_text)
+            or any(symbol in currency_text for symbol in SYMBOLS.get(currency, ()))
+        )
+    )
+    if not currency_proven:
         reasons.append("валюта не подтверждена; один знак $ недостаточен")
-    if occurred is None or dates_in(fact.date_evidence) != {occurred}:
+    date_proven = (
+        occurred is not None
+        and dates_in(fact.date_evidence) == {occurred}
+        and bool(normalized(fact.date_evidence))
+        and normalized(fact.date_evidence) in corpus
+    )
+    if not date_proven:
         reasons.append("дата операции не подтверждена")
     if occurred and occurred > datetime.now(ZONE).date():
         reasons.append("дата операции в будущем")
@@ -216,7 +234,7 @@ def validate_fact(fact, source):
     success = (
         r"refunded|refund.{0,40}(?:completed|processed|issued)|возвращ[её]н|возврат.{0,40}(?:выполн|зачисл)"
         if fact.kind == "refund"
-        else r"\bpaid\b|\bcharged\b|payment.{0,40}(?:completed|successful|processed|received)|оплачен|оплачено|списан|плат[её]ж.{0,40}(?:успеш|выполн|получен)"
+        else r"\bpaid\b|\bcharged\b|payment.{0,40}(?:completed|successful|processed|received)|(?:successful|completed)\s+payment|оплачен|оплачено|списан|плат[её]ж.{0,40}(?:успеш|выполн|получен)|успешн\w*\s+плат[её]ж"
     )
     if not re.search(success, payment_text) or re.search(
         r"unpaid|not paid|declined|failed|pending|will be|scheduled|upcoming|не оплачен|неоплачен|отклон[её]н|будет|ожидает|блокиров",
@@ -267,8 +285,8 @@ def validate_fact(fact, source):
         "state": state,
         "service": fact.service or "",
         "kind": fact.kind,
-        "amount": amount,
-        "currency": currency if currency in CURRENCIES else None,
-        "occurred_on": occurred,
+        "amount": amount if amount_proven else None,
+        "currency": currency if currency_proven else None,
+        "occurred_on": occurred if date_proven else None,
         "identity_key": identity,
     }, data
