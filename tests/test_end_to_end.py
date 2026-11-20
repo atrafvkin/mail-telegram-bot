@@ -51,17 +51,17 @@ async def test_complete_check_live_filters_delivers_summarizes_and_health(servic
     assert len(service.provider.mutations) == 1
     assert sum(x.get("silent") is False for x in service.telegram.sent) == 1
     summaries = [
-        x["text"] for x in service.telegram.sent if x.get("text", "").startswith("результат проверки")
+        x["text"] for x in service.telegram.sent if x.get("text", "").startswith("почта проверена · ")
     ]
     assert (
         len(summaries) == 1
-        and "найдено новых: 3" in summaries[0]
-        and "доставлено полностью: 2" in summaries[0]
+        and "получено новых писем: 3" in summaries[0]
+        and "обработано: 3 из 3" in summaries[0]
     )
     assert (await runtime.health(None)).status == 200
     await service.sync.request()
     await drain(runtime)
-    assert len([x for x in service.telegram.sent if x.get("text") == "новых писем нет"]) == 1
+    assert len([x for x in service.telegram.sent if "получено новых писем: 0" in x.get("text", "")]) == 1
     assert len(service.provider.mutations) == 1
 
 

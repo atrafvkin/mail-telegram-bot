@@ -13,6 +13,8 @@ from aiohttp import web
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
+from .check_summary import body as check_body
+from .check_summary import completed, kept_inbox
 from .config import StartupError, schedule_times
 from .db import Callback, Event, Job, Message, Part, Presentation, Run, Setting, enqueue, now, uid
 from .display_repair import DisplayRepair
@@ -238,29 +240,11 @@ class Runtime:
                     (await s.scalars(select(Job).where(Job.run_id == run.id, Job.state == "failed"))).all()
                 )
                 failed_messages = {j.payload.get("message_id") for j in failed}
-                errors = len(failed) + sum(bool(m.problem) and m.id not in failed_messages for m in messages)
-                tg_count = await s.scalar(
-                    select(func.count())
-                    .select_from(Part)
-                    .join(Message)
-                    .where(Message.run_id == run.id, Part.state == "sent")
+                errors = len(failed) + sum(
+                    not completed([m], []) and m.id not in failed_messages for m in messages
                 )
-                counts = {
-                    "найдено новых": len(messages),
-                    "доставлено полностью": sum(m.delivery == "complete" for m in messages),
-                    "доставлено частично": sum(m.delivery in {"partial", "sending"} for m in messages),
-                    "перенесено в корзину": sum(m.processing == "trashed" for m in messages),
-                    "архивировано по личным правилам": sum(m.processing == "archived" for m in messages),
-                    "оставлено в системном спаме": sum(m.processing == "spam" for m in messages),
-                    "запросов отписки": sum(m.unsubscribe == "запрос отписки отправлен" for m in messages),
-                    "ошибок": errors,
-                    "telegram-сообщений с содержимым писем": tg_count,
-                }
-                text_value = (
-                    "новых писем нет"
-                    if not messages and not errors
-                    else "результат проверки\n" + "\n".join(f"{k}: {v}" for k, v in counts.items())
-                )
+                kept = await kept_inbox(s, self.service.provider)
+                text_value = check_body(messages, failed, kept)
                 await self.service.reports.prepare(s, run, text_value)
                 run.errors = errors
                 run.state = "complete" if not errors else "errors"

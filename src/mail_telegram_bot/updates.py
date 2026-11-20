@@ -47,7 +47,10 @@ def envelope(update):
         if (
             command.split("@")[0] in {"/check", "/report"}
             and len(reply_text) <= 2048
-            and (reply_text == "новых писем нет" or reply_text.startswith("результат проверки\n"))
+            and (
+                reply_text == "новых писем нет"
+                or reply_text.startswith(("результат проверки\n", "почта проверена · "))
+            )
         ):
             # Only the bounded service report, never a mail/reply tree or attachments.
             result["message"]["report_reply"] = message_envelope(reply, include_text=True)
