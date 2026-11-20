@@ -52,11 +52,12 @@ def financial_text(payload):
             return []
         if mime == "text/html":
             soup = BeautifulSoup(value, "html.parser")
-            for element in soup.select(
-                "script, style, head, blockquote, .gmail_quote, .yahoo_quoted, [hidden]"
+            for element in reversed(
+                soup.select("script, style, head, blockquote, .gmail_quote, .yahoo_quoted, [hidden]")
             ):
                 element.decompose()
-            for element in soup.select("[style]"):
+            # Children first: decomposing a parent invalidates its descendants' attributes.
+            for element in reversed(soup.select("[style]")):
                 if re.search(
                     r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", element.get("style", ""), re.I
                 ):
@@ -70,9 +71,9 @@ def financial_text(payload):
 def candidate(subject, body):
     return bool(
         re.search(
-            r"invoice|receipt|payment|paid|charge|billing|refund|subscription|renewal|membership|"
+            r"invoice|receipt|payment|paid|charge|billing|refund|subscr|renew|membership|purchase|"
             r"подпис|оплат|плат[её]ж|списан|сч[её]т|квитанц|чек\b|возврат|продлен|продлён|тариф|"
-            r"abonnement|paiement|rechnung|zahlung|suscripci|factura|fatura|pagamento|pagado|"
+            r"купили|куплен|покупк|abonnement|paiement|rechnung|zahlung|suscripci|factura|fatura|pagamento|pagado|pago|recibo|renovaci|"
             r"(?:usd|eur|rub|gbp|aed|руб\.?|[$€£₽])\s*\d|\d\s*(?:usd|eur|rub|gbp|aed|руб\.?|[$€£₽])",
             subject + "\n" + body,
             re.I,

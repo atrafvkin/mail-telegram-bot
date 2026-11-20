@@ -181,6 +181,20 @@ def dates_in(value):
     return found
 
 
+def has_billing_period(value):
+    value = normalized(value)
+    separator = r"\s*(?:[-\u2013\u2014]|to|по)\s*"
+    iso = r"\d{4}-\d{2}-\d{2}"
+    month = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)[a-zа-яё.]*"
+    european = rf"\d{{1,2}}\s+{month}\s+\d{{4}}(?:\s*г\.)?"
+    american = rf"{month}\s+\d{{1,2}}"
+    return bool(
+        re.search(rf"{iso}{separator}{iso}", value)
+        or re.search(rf"{european}{separator}{european}", value)
+        or re.search(rf"{american}{separator}{american},?\s+\d{{4}}", value)
+    )
+
+
 def validate_fact(fact, source):
     data = fact.model_dump()
     corpus = normalized(source["subject"] + "\n" + source["body"])
@@ -241,7 +255,7 @@ def validate_fact(fact, source):
         payment_text,
     ):
         reasons.append("фрагмент не подтверждает завершённую оплату или возврат")
-    if not re.search(
+    if not has_billing_period(fact.recurring_evidence) and not re.search(
         r"subscr|renew|monthly|annual|yearly|membership|billing period|подпис|продл|ежемесяч|ежегод|оплаченн.{0,30}период|период.{0,30}(?:оплат|использ)|тариф",
         normalized(fact.recurring_evidence),
     ):

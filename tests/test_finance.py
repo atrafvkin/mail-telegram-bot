@@ -138,6 +138,8 @@ async def record(service, facts, provider_id="p1", data=None):
         {},
         {"payment_evidence": "Благодарим за успешный платёж"},
         {"payment_evidence": "Successful payment for your monthly subscription"},
+        {"recurring_evidence": "Nov 10-Dec 10, 2026 Pro plan"},
+        {"recurring_evidence": "5 нояб. 2026 г.-5 дек. 2026 г. Premium"},
         {
             "period": "annual",
             "amount": "240.00",
@@ -234,6 +236,24 @@ def test_quote_and_attachment_payload_never_enters_analysis():
     assert text == "current receipt"
     assert candidate("new unknown vendor payment", "")
     assert not candidate("hello", "just an ordinary conversation")
+
+
+def test_nested_hidden_html_is_removed_without_breaking_text_extraction():
+    import base64
+
+    value = (
+        "<head><style>p{color:red}</style></head><p>current receipt</p>"
+        '<div style="display:none"><span style="color:red">hidden payment</span></div>'
+        "<blockquote><blockquote>old receipt</blockquote></blockquote>"
+        "<div hidden><span hidden>hidden amount</span></div>"
+    )
+    payload = {"mimeType": "text/html", "body": {"data": base64.urlsafe_b64encode(value.encode()).decode()}}
+    assert financial_text(payload) == "current receipt"
+
+
+@pytest.mark.parametrize("subject", ["Вы купили Premium", "Carta de pago", "Your plan renewed"])
+def test_candidate_filter_includes_purchase_and_other_payment_wording(subject):
+    assert candidate(subject, "")
 
 
 @pytest.mark.parametrize(
@@ -351,6 +371,26 @@ async def test_attachment_only_preserves_uncertainty_and_three_attempt_limit(ser
             await finance.analyze(job("finance_analyze", source_id=other))
     assert await finance.analyze(job("finance_analyze", source_id=other))
     assert len(finance.client.calls) == 3
+
+
+async def test_financial_retry_reuses_job_and_preserves_cached_calls(service):
+    finance = install(service)
+    sid = await saved(service)
+    async with service.db.sessions.begin() as s:
+        row = await s.get(FinanceSource, sid)
+        row.state, row.attempts, row.calls = "failed", 3, [{"status": "unconfirmed"}]
+        original = await s.scalar(select(Job).where(Job.key == "finance-analyze:" + sid))
+        original.state, original.attempts, original.error = "failed", 5, "TimeoutError"
+        original_id = original.id
+    await UI(service).command(job("command", command="retry"))
+    async with service.db.sessions.begin() as s:
+        row = await s.get(FinanceSource, sid)
+        task = await s.get(Job, original_id)
+        assert row.state == "pending" and row.attempts == 0
+        assert row.calls == [{"status": "unconfirmed"}]
+        assert task.state == "ready" and task.attempts == 0 and task.error is None
+        assert await finance.retry_failed(s) == 0
+        assert len(list(await s.scalars(select(Job).where(Job.kind == "finance_analyze")))) == 1
 
 
 async def test_two_notices_same_payment_and_two_distinct_identical_payments(service):

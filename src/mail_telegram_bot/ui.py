@@ -357,6 +357,7 @@ class UI:
                     rows,
                 )
             elif command == "retry":
+                await self.service.finance.retry_failed(s)
                 run_ids = select(Job.run_id).where(Job.state == "failed", Job.run_id.is_not(None))
                 await s.execute(update(Run).where(Run.id.in_(run_ids)).values(state="processing"))
                 await s.execute(

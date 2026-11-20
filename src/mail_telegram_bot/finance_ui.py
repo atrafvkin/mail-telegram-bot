@@ -5,7 +5,7 @@ from datetime import date
 
 from sqlalchemy import select, text
 
-from .db import FinanceEvent, FinanceReport, FinanceSource, Setting, enqueue, now, uid
+from .db import FinanceEvent, FinanceReport, FinanceSource, Setting, now
 from .finance_extraction import CURRENCIES, START, ZONE, money, parse_date
 from .finance_reports import amount, following
 
@@ -325,23 +325,8 @@ class FinanceUI:
                         text_value = "изменение сохранено; соответствующий месяц обновится автоматически"
                         rows = [[await ui.button(s, "открыть запись", "fin_event", {"event_id": event.id})]]
             elif command == "fin_retry":
-                sources = list(
-                    await s.scalars(
-                        select(FinanceSource).where(FinanceSource.state == "failed").with_for_update()
-                    )
-                )
-                for source in sources:
-                    source.state, source.attempts = "pending" if source.content_cipher else "fetch", 0
-                    await enqueue(
-                        s,
-                        "finance-retry:" + uid(),
-                        "finance" if source.content_cipher else "finance_fetch",
-                        "finance_analyze" if source.content_cipher else "finance_fetch",
-                        {"source_id": source.id},
-                        automatic=False,
-                    )
-                text_value = f"повтор анализа поставлен в очередь: {len(sources)}"
-                await self.service.finance.dirty(s)
+                count = await self.service.finance.retry_failed(s)
+                text_value = f"повтор анализа поставлен в очередь: {count}"
             else:
                 return True
             rows.append(await ui.navigation(s, "subscriptions"))

@@ -113,6 +113,36 @@ class Finances:
     async def dirty(self, s):
         await s.execute(update(FinanceReport).values(dirty=True, revision=FinanceReport.revision + 1))
 
+    async def retry_failed(self, s):
+        sources = list(
+            await s.scalars(select(FinanceSource).where(FinanceSource.state == "failed").with_for_update())
+        )
+        for source in sources:
+            analyze = bool(source.content_cipher)
+            source.state, source.attempts, source.problem = "pending" if analyze else "fetch", 0, None
+            key = ("finance-analyze:" if analyze else "finance-fetch:") + source.id
+            await enqueue(
+                s,
+                key,
+                "finance" if analyze else "finance_fetch",
+                "finance_analyze" if analyze else "finance_fetch",
+                {"source_id": source.id},
+                automatic=False,
+            )
+            await s.execute(
+                update(Job)
+                .where(Job.key == key)
+                .values(
+                    state="ready", attempts=0, error=None, available=now(), lease_token=None, lease_until=None
+                )
+            )
+            if source.scan_id:
+                scan = await s.get(FinanceScan, source.scan_id)
+                if scan.state == "complete_with_gaps":
+                    scan.state = "listed"
+        await self.dirty(s)
+        return len(sources)
+
     async def start_scan(self, expected):
         if not self.enabled:
             raise ValueError("учёт подписок выключен")
