@@ -53,6 +53,7 @@ async def test_one_closed_native_card_with_visible_russian_abstract(
     assert [len(row) for row in card["rows"]] == [3, 2]
     await service.delivery.plan(mid)
     await service.delivery.refresh_card(mid)
+    assert str(service.telegram.edits[-1][1]).count("режим проверки: почта") == 1
     assert len(service.telegram.sent) == len(client.calls) == 1
     async with service.db.sessions() as session:
         row = await session.scalar(select(Presentation).where(Presentation.message_id == mid))

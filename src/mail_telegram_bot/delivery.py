@@ -584,6 +584,12 @@ class Delivery:
             for telegram_id, blocks in edits:
                 if blocks is None:
                     raise ValueError("не сохранена структура rich-карточки")
+                if "режим проверки: почта не изменена" in status:
+                    blocks = [
+                        b
+                        for b in blocks
+                        if b != {"type": "footer", "text": "режим проверки: почта не изменяется"}
+                    ]
                 await self.telegram.edit_rich(
                     telegram_id, [*normalize_blocks(blocks), {"type": "footer", "text": status}], rows
                 )
