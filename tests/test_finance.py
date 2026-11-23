@@ -295,6 +295,7 @@ async def test_combined_presentation_caches_finance_without_second_model_call(se
     result.output_parsed = CombinedPresentation(
         formatted_body=mail.text,
         summary_sentences_ru=["Отправитель сообщает об оплате подписки."],
+        key_points_ru=["Стоимость подписки 19.99 USD."],
         financial_facts=FinanceExtraction(events=[receipt()], needs_review=False, reason=None),
     )
     presentation = install_presentation(service, result)

@@ -39,7 +39,10 @@ def test_synthetic_real_world_layout_preserves_words_links_and_serialized_body()
     payload = InputRichMessage(blocks=value["blocks"], skip_entity_detection=True).model_dump(
         mode="json", exclude_none=True
     )
-    body = "\n".join(rich_plain(b.get("text", "")) for b in payload["blocks"])
+    body = "\n".join(
+        rich_plain(b.get("text", ""))
+        for b in next(b["blocks"] for b in payload["blocks"] if b["type"] == "details")
+    )
     for phrase in [
         "Можно выбрать другой вариант",
         "Иван Примеров",
@@ -81,6 +84,7 @@ def test_html_data_grid_pre_inline_code_and_empty_images():
     mail, _ = fixture_mail()
     mail.display_text, mail.display_protected = text, protected
     blocks = definitions(mail, "fixture", [], "review")[0][2]["blocks"]
+    blocks = next(b["blocks"] for b in blocks if b["type"] == "details")
     assert len([b for b in blocks if b["type"] == "pre"]) == 1
     assert "обычный текст" in rich_plain(blocks) and "\n\n\n    done()" in rich_plain(blocks)
     InputRichMessage(blocks=blocks).model_dump(mode="json")
@@ -146,6 +150,16 @@ async def test_gpt_fallback_cache_restart_and_attachment_hashes(service, gpt):
     assert "\n\n\n" not in rich_plain(service.telegram.edits[-1][1])
 
 
+def legacy_rendered(content, body):
+    # Use the actual v3 heading/body layout, independently of the current card template.
+    return [
+        {"type": "paragraph", "text": "Текст письма"},
+        {"type": "paragraph", "text": body},
+        {"type": "footer", "text": "режим проверки"},
+        *(b for b in content["rendered"] if b["type"] == "document"),
+    ]
+
+
 async def test_repair_old_cache_in_place_and_skip_closed_card(service):
     mail, _ = fixture_mail()
     mid = await save_mail(service, mail)
@@ -159,7 +173,7 @@ async def test_repair_old_cache_in_place_and_skip_closed_card(service):
         row.content_cipher = service.db.encrypt(old)
         p = await s.scalar(select(Part))
         content = service.db.decrypt(p.content_cipher)
-        content["rendered"][7]["text"] = mail.text
+        content["rendered"] = legacy_rendered(content, mail.text)
         p.content_cipher = service.db.encrypt(content)
         original_files = [b for b in content["rendered"] if b["type"] == "document"]
         cache = await s.scalar(select(Presentation))
@@ -189,7 +203,7 @@ async def test_repair_edit_failure_retries_prepared_payload_without_resending(se
     async with service.db.sessions.begin() as s:
         p = await s.scalar(select(Part))
         content = service.db.decrypt(p.content_cipher)
-        content["rendered"][7]["text"] = "\n" * 30 + ordinary.text
+        content["rendered"] = legacy_rendered(content, "\n" * 30 + ordinary.text)
         p.content_cipher = service.db.encrypt(content)
     real_edit = service.telegram.edit_rich
     calls = []
@@ -222,7 +236,7 @@ async def test_closing_action_and_background_repair_share_lock(service, monkeypa
         row.content_cipher = service.db.encrypt(old)
         p = await s.scalar(select(Part))
         content = service.db.decrypt(p.content_cipher)
-        content["rendered"][7]["text"] = "\n" * 30 + mail.text
+        content["rendered"] = legacy_rendered(content, "\n" * 30 + mail.text)
         p.content_cipher = service.db.encrypt(content)
     entered, release = asyncio.Event(), asyncio.Event()
     real_get = service.provider.get

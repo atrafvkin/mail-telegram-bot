@@ -7,7 +7,7 @@ from .display import body_text, normalize_blocks, rich_body
 from .domain import Mail
 from .presentation import UNAVAILABLE, fallback
 
-CARD_VERSION = 3
+CARD_VERSION = 4
 MEDIA_LIMIT = 50
 # Conservative UTF-8 byte budget, reserving space for status/filenames.
 TEXT_BUDGET = 28_000
@@ -45,50 +45,58 @@ def definitions(mail: Mail, message_id, rows, mode, prepared=None):
     """One rich part normally; split only when Telegram's 50-file limit requires it."""
     prepared = prepared or fallback(mail)
     summary = " ".join(prepared["summary_sentences_ru"]) if prepared["summary_valid"] else UNAVAILABLE
+    points = prepared.get("key_points_ru", []) if prepared["summary_valid"] else []
     label, date = receipt(mail)
     sender = mail.sender_name or mail.sender or "отправитель неизвестен"
     subject = mail.subject or "без темы"
-    header_plain = f"{label}{date}\n👤 От: {sender} <{mail.sender}>\nТема: {subject}"
+    address = f" <{mail.sender}>" if mail.sender_name and mail.sender else ""
+    header_plain = f"{label}{date}\n👤 От: {sender}{address}\nТема: {subject}"
     files = [{"kind": "attachment", "part": vars(a), "name": a.name} for a in mail.attachments]
     header_large = len(header_plain.encode("utf-8")) > 6000 or len(sender.encode("utf-8")) > 1800
-    header = [
-        paragraph([label, bold(date)]),
-        paragraph(
-            ["👤 От: ", bold(utf8_prefix(sender, 1800)), f" <{mail.sender}>" if mail.sender_name else ""]
-        ),
-        paragraph(["Тема: ", utf8_prefix(subject, 2000) if header_large else subject]),
-    ]
+    header = paragraph(
+        [
+            label,
+            bold(date),
+            "\n👤 От: ",
+            bold(utf8_prefix(sender, 1800)),
+            utf8_prefix(address, 1800) if header_large else address,
+            "\nТема: ",
+            utf8_prefix(subject, 2000) if header_large else subject,
+        ]
+    )
     body = body_text(mail, prepared) or "[текст отсутствует; см. вложения и оригинал]"
-    if header_large or len((header_plain + summary + body).encode("utf-8")) > TEXT_BUDGET:
+    fits = not header_large and len((header_plain + summary + "".join(points) + body).encode()) <= TEXT_BUDGET
+    full_blocks = rich_body(body, mail.display_protected, mail.display_links) if fits else []
+    # Telegram counts nested blocks and documents toward the 500-block limit.
+    full_file = not fits or len(full_blocks) > 420
+    if full_file:
         full = header_plain + "\n\n" + body
         files.append({"kind": "text", "name": "полный-текст.txt", "text": full})
-        body = (
-            utf8_prefix(body, 8000)
-            + "\n\n[показано начало; полный текст и заголовки в файле полный-текст.txt]"
-        )
-        if header_large:
-            body = "[длинные заголовки показаны частично; полностью в файле полный-текст.txt]\n\n" + body
-    if mail.html_present or mail.problems or mail.nested_mail:
+        full_blocks = [paragraph(utf8_prefix(body, 8000))]
+    if mail.html_present or mail.problems or mail.nested_mail or mail.structured_attachment:
         files.append({"kind": "raw", "name": "оригинал.eml"})
     groups = [files[i : i + MEDIA_LIMIT] for i in range(0, len(files), MEDIA_LIMIT)] or [[]]
     result = []
     for index, group in enumerate(groups):
-        blocks = header + [
-            paragraph(bold("Кратко · GPT")),
-            paragraph(summary),
-            {"type": "divider"},
-            paragraph(bold("Текст письма")),
-        ]
-        blocks.extend(
-            rich_body(body, mail.display_protected, mail.display_links)
-            if index == 0
-            else [paragraph("продолжение файлов того же письма")]
-        )
+        blocks = [header]
+        if index == 0:
+            blocks.append(paragraph([bold("Кратко"), "\n", summary]))
+            if points:
+                blocks.append(paragraph(bold("Основные тезисы")))
+                blocks.append({"type": "list", "items": [{"blocks": [paragraph(p)]} for p in points]})
+            blocks.append(
+                {
+                    "type": "details",
+                    "summary": "Показать начало" if full_file else "Показать полный текст",
+                    "blocks": full_blocks,
+                }
+            )
+            if full_file:
+                blocks.append(paragraph("Полный текст и заголовки в файле полный-текст.txt."))
         if len(groups) > 1:
             blocks.append(
                 paragraph(f"письмо {message_id} · часть {index + 1}/{len(groups)}; превышен лимит 50 файлов")
             )
-        blocks.append({"type": "footer", "text": f"письмо {message_id}"})
         if mode == "review":
             blocks.append({"type": "footer", "text": "режим проверки: почта не изменяется"})
         result.append(

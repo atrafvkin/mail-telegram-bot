@@ -13,6 +13,7 @@ from aiohttp import web
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
+from .cards import CARD_VERSION
 from .check_summary import body as check_body
 from .check_summary import completed, kept_inbox
 from .config import StartupError, schedule_times
@@ -334,7 +335,7 @@ class Runtime:
                     "process_started": self.started.isoformat(),
                     "openai_key_configured": bool(getattr(self.config, "openai_api_key", None)),
                     "aiogram": aiogram.__version__,
-                    "card_version": 3,
+                    "card_version": CARD_VERSION,
                     "openai_model": getattr(self.config, "openai_model", "gpt-6-luna"),
                     "gpt_enabled": getattr(self.config, "gpt_enabled", True),
                     "schedule": settings["schedule"],

@@ -58,6 +58,8 @@ class Mail:
     display_protected: list[str] = field(default_factory=list)
     display_links: list[dict[str, str]] = field(default_factory=list)
     finance_text: str | None = None
+    # None denotes a legacy extraction that did not distinguish attachment child parts.
+    structured_attachment: bool | None = None
 
     def header(self, name: str) -> str:
         return " ".join(self.headers.get(name.lower(), []))

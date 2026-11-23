@@ -45,6 +45,7 @@ def parse_gmail(data: dict) -> Mail:
     mail.received_source = source
     payload = data.get("payload", {})
     mail.finance_text = financial_text(payload)
+    mail.structured_attachment = False
     for item in payload.get("headers", []):
         mail.headers.setdefault(item["name"].lower(), []).append(header_text(item["value"], mail.problems))
     mail.subject = mail.header("subject")
@@ -69,7 +70,7 @@ def parse_gmail(data: dict) -> Mail:
         mail.problems.append("неоднозначный from")
     texts, displays = [], []
 
-    def walk(part, path):
+    def walk(part, path, inside_file=False):
         mime = part.get("mimeType", "application/octet-stream").lower()
         headers = {h["name"].lower(): h["value"] for h in part.get("headers", [])}
         name = header_text(part.get("filename", ""), mail.problems)
@@ -94,6 +95,10 @@ def parse_gmail(data: dict) -> Mail:
             return
         children = part.get("parts", [])
         if children:
+            if is_file:
+                # Gmail can expand attached messages into child MIME parts without raw bytes.
+                # Keep the canonical filtering input and original EML, but isolate the display body.
+                inside_file = mail.structured_attachment = True
             # alternative contains equivalent renditions; preserve html separately via original.eml.
             if mime == "multipart/alternative":
                 preferred = next((p for p in children if p.get("mimeType") == "text/plain"), None)
@@ -105,10 +110,10 @@ def parse_gmail(data: dict) -> Mail:
                         or child is preferred
                         or child.get("mimeType") not in {"text/plain", "text/html"}
                     ):
-                        walk(child, f"{path}.{i}")
+                        walk(child, f"{path}.{i}", inside_file)
             else:
                 for i, child in enumerate(children):
-                    walk(child, f"{path}.{i}")
+                    walk(child, f"{path}.{i}", inside_file)
             return
         if mime.startswith("multipart/"):
             mail.problems.append("повреждённая mime-структура")
@@ -139,10 +144,11 @@ def parse_gmail(data: dict) -> Mail:
             for el in soup(["script", "style", "head"]):
                 el.decompose()
             text = soup.get_text("\n")
-            display, protected = html_display(html, mail.display_links)
-            displays.append(display)
-            mail.display_protected.extend(protected)
-        else:
+            if not inside_file:
+                display, protected = html_display(html, mail.display_links)
+                displays.append(display)
+                mail.display_protected.extend(protected)
+        elif not inside_file:
             displays.append(normalize_text(text))
         texts.append(text)
 
@@ -153,7 +159,7 @@ def parse_gmail(data: dict) -> Mail:
     mail.text = "\n\n".join(texts)
     # Filtering and cache identities retain the historical source extraction.
     # Only the independently stored presentation copy loses email layout.
-    if mail.html_present and texts:
+    if (mail.html_present or mail.structured_attachment) and texts:
         mail.display_text = "\n\n".join(displays)
     mail.current_text = mail.text
     if re.search(

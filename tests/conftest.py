@@ -195,6 +195,10 @@ class FakeTelegram:
                 return value
             if isinstance(value, list):
                 return "".join(plain(v) for v in value)
+            if value.get("type") == "details":
+                return plain(value["summary"]) + "\n" + plain(value["blocks"])
+            if value.get("type") == "list":
+                return "\n".join(plain(item["blocks"]) for item in value["items"])
             return plain(value.get("text", ""))
 
         self.sent.append(

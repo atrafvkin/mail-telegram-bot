@@ -21,7 +21,8 @@ from mail_telegram_bot.service import Service
 from mail_telegram_bot.ui import UI
 
 
-async def test_callback_routing_does_not_serialize_message_tree(service):
+@pytest.mark.parametrize("opened", [False, True])
+async def test_callback_routing_does_not_serialize_message_tree(service, opened):
     event = Update.model_validate(
         {
             "update_id": 500,
@@ -36,6 +37,20 @@ async def test_callback_routing_does_not_serialize_message_tree(service):
                     "from": {"id": 777, "first_name": "bot", "is_bot": True},
                     "chat": {"id": 123456, "type": "private"},
                     "text": "private message must not enter callback event storage",
+                    "rich_message": {
+                        "blocks": [
+                            {
+                                "type": "list",
+                                "items": [{"label": "•", "blocks": [{"type": "paragraph", "text": "тезис"}]}],
+                            },
+                            {
+                                "type": "details",
+                                "summary": "Показать полный текст",
+                                "is_open": opened,
+                                "blocks": [{"type": "paragraph", "text": "private body"}],
+                            },
+                        ]
+                    },
                     "unsupported_nested_extension": object(),
                 },
             },
@@ -48,7 +63,7 @@ async def test_callback_routing_does_not_serialize_message_tree(service):
     async with service.db.sessions() as s:
         data = service.db.decrypt((await s.get(Event, 500)).cipher)
         assert data["callback_query"]["data"] == "short-persisted-token"
-        assert "text" not in data["callback_query"]["message"]
+        assert {"text", "rich_message"}.isdisjoint(data["callback_query"]["message"])
         assert (await s.get(Setting, 1)).value["poll_offset"] == 501
         assert await s.scalar(select(Job).where(Job.key == "event:500"))
 
@@ -133,13 +148,13 @@ async def test_long_text_safe_blocks_and_no_sender_name(service, ordinary):
     await drain_delivery(service, mid)
     card = service.telegram.sent[0]
     assert len(service.telegram.sent) == 1
-    assert "показано начало" in card["text"]
+    assert "Показать начало" in card["text"] and "полный-текст.txt" in card["text"]
     assert ordinary.sender in card["text"]
     assert ordinary.text.rstrip() in next(
         d["bytes"].decode() for d in card["documents"] if d["name"] == "полный-текст.txt"
     )
     assert card["blocks"][0]["text"][0] == "📅 Получено: "
-    assert card["blocks"][1]["text"][0] == "👤 От: "
+    assert "👤 От:" in card["text"]
     assert len(card["text"].encode()) < 32768
 
 

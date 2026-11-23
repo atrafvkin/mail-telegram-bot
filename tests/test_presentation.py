@@ -27,11 +27,13 @@ from mail_telegram_bot.presentation import (
 from mail_telegram_bot.service import Service
 
 
-def response(body, summary=None, status="completed", refusal=False):
+def response(body, summary=None, status="completed", refusal=False, *, points=()):
     return SimpleNamespace(
         status=status,
         output_parsed=ModelPresentation(
-            formatted_body=body, summary_sentences_ru=summary or ["Отправитель просит проверить документы."]
+            key_points_ru=list(points),
+            formatted_body=body,
+            summary_sentences_ru=summary or ["Отправитель просит проверить документы."],
         ),
         output=[SimpleNamespace(content=[SimpleNamespace(type="refusal" if refusal else "output_text")])],
         usage=SimpleNamespace(input_tokens=123, output_tokens=234, total_tokens=357),
@@ -89,7 +91,7 @@ async def test_complete_original_body_and_russian_summary(service, ordinary, bod
     await drain_delivery(service, message_id)
     card = service.telegram.sent[0]
     assert formatted in card["text"] and summary[0] in card["text"]
-    assert card["text"].index("Кратко · GPT") < card["text"].index("Текст письма")
+    assert card["text"].index("Кратко") < card["text"].index("Показать полный текст")
     assert sum(map(len, card["rows"])) == 5
     req = client.calls[0]
     assert req["store"] is False and req["model"] == "gpt-6-luna"
@@ -359,6 +361,7 @@ async def test_actual_sdk_schema_store_and_disabled_internal_retries(service, or
                                 "text": json.dumps(
                                     {
                                         "summary_sentences_ru": ["Отправитель просит проверить документы."],
+                                        "key_points_ru": [],
                                         "formatted_body": ordinary.text,
                                     }
                                 ),
